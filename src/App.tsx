@@ -6625,7 +6625,7 @@ export function App() {
         {placeSync === "browser"
           ? "Your in-progress work and where you left the interface are kept in this browser."
           : placeSync === "error"
-            ? "Keeping your in-progress work and interface place hit a snag just now — your work is still in the editor, and Save keeps the design itself."
+            ? "Keeping your in-progress work and interface place hit a snag — browser storage may be full. Your work is still in the editor; deleting saved designs or section presets you no longer need frees room."
             : placeSync === "unknown"
               ? "Checking where your in-progress work and interface place are kept…"
               : "Your in-progress work and where you left the interface — tab, open sections, preview, Start here — are kept in this browser automatically, so leaving and coming back restores them."}

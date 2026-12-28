@@ -20,6 +20,13 @@ your browser:
   bundle is the backup format: copy one out before clearing, paste it
   back to restore the exact look (content, style variables, card
   fields, and avatar when it fits).
+- Browser storage is finite and shared with other apps on the same
+  site. A saved design — avatar image included — is capped at about
+  400 KB, and an avatar too large for that stays in the editor for the
+  session (a design bundle can still carry it). If storage fills up,
+  the editor says so instead of failing silently: copy out bundles for
+  what you want to keep, delete saved designs or section presets you
+  no longer need, then save again.
 - Export targets JanitorAI's rules as verified by live testing: inline
   styles only (no classes, style tags, CSS variables, `gap`, `url()`,
   pseudo-elements, or keyframes in the bio HTML), and character cards
