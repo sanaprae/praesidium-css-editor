@@ -2807,9 +2807,9 @@ function blockParagraphs(
   );
 }
 
-function collapsibleHtml(block: CollapsibleBlock, c: Config, accent: string | null): string {
+function collapsibleHtml(block: CollapsibleBlock, c: Config, accent: string | null, sectionIndex = 0): string {
   const accentColor = blockAccent(c, accent, block.accentColor);
-  const panel = block.panelColor ?? blockPanelBg(c);
+  const panel = block.panelColor ?? blockPanelBg(c, sectionIndex);
   const labelColor = block.labelColor ?? c.headingColor;
   const bodySize = block.textSize ?? c.bodySize;
   const labelSize = block.textSize !== null ? block.textSize + 1 : Math.min(c.headingSize, 20);
@@ -2852,14 +2852,14 @@ function collapsibleHtml(block: CollapsibleBlock, c: Config, accent: string | nu
   );
 }
 
-function chipRowHtml(block: ChipRowBlock, c: Config, accent: string | null): string {
+function chipRowHtml(block: ChipRowBlock, c: Config, accent: string | null, sectionIndex = 0): string {
   const accentColor = blockAccent(c, accent, block.accentColor);
   const size = block.textSize ?? Math.max(12, c.bodySize - 2);
   const shape = block.shape === "inherit" ? c.chipShape : block.shape;
   const radius = shape === "pill" || shape === "neon" ? 999 : shape === "rounded" ? 8 : 2;
   const patch = shape === "patch";
   const neonChip = shape === "neon";
-  const panel = blockPanelBg(c);
+  const panel = blockPanelBg(c, sectionIndex);
   const chips = block.chips.filter((chip) => chip.text.trim());
   const rendered = (chips.length ? chips : [{ id: "empty", text: "Add a chip", variant: "plain" as const }])
     .map((chip, chipIndex) => {
@@ -3000,9 +3000,9 @@ function dividerBlockHtml(block: DividerBlock, c: Config, accent: string | null)
   }
 }
 
-function warningHtml(block: WarningBlock, c: Config, accent: string | null): string {
+function warningHtml(block: WarningBlock, c: Config, accent: string | null, sectionIndex = 0): string {
   const accentColor = blockAccent(c, accent, block.accentColor);
-  const panel = block.panelColor ?? blockPanelBg(c);
+  const panel = block.panelColor ?? blockPanelBg(c, sectionIndex);
   const border = blockBorder(c, accent);
   const headingSize =
     block.textSize !== null ? block.textSize + 2 : Math.min(c.headingSize, 20);
@@ -3064,7 +3064,7 @@ function imageFilterCss(filter: string): string {
   }
 }
 
-function imageHtml(block: ImageBlock, c: Config, accent: string | null, tiltFlip = false): string {
+function imageHtml(block: ImageBlock, c: Config, accent: string | null, tiltFlip = false, sectionIndex = 0): string {
   const borderColor = block.borderColor ?? accent ?? c.panelBorderColor;
   const border =
     block.borderWidth > 0 ? `border:${block.borderWidth}px solid ${borderColor};` : "";
@@ -3079,7 +3079,7 @@ function imageHtml(block: ImageBlock, c: Config, accent: string | null, tiltFlip
       : "";
   const placeholder = (text: string, height: number) =>
     `<div style="height:${height}px;box-sizing:border-box;display:flex;align-items:center;` +
-    `justify-content:center;text-align:center;padding:16px;background:${blockPanelBg(c)};` +
+    `justify-content:center;text-align:center;padding:16px;background:${blockPanelBg(c, sectionIndex)};` +
     `border:1px dashed ${blockBorder(c, accent)};border-radius:${block.radius}px;` +
     `font-family:${c.bodyFont};font-size:${Math.max(12, c.bodySize - 2)}px;color:${c.bodyColor};` +
     `line-height:1.5;${TEXT_WRAP}">${escapeHtml(text)}</div>`;
@@ -3214,20 +3214,20 @@ function waxSealHtml(block: WaxSealBlock, c: Config): string {
   );
 }
 
-function blockHtml(block: Block, c: Config, accent: string | null, tiltFlip = false): string {
+function blockHtml(block: Block, c: Config, accent: string | null, tiltFlip = false, sectionIndex = 0): string {
   switch (block.type) {
     case "collapsible":
-      return collapsibleHtml(block, c, accent);
+      return collapsibleHtml(block, c, accent, sectionIndex);
     case "chipRow":
-      return chipRowHtml(block, c, accent);
+      return chipRowHtml(block, c, accent, sectionIndex);
     case "sectionHeader":
       return sectionHeaderHtml(block, c, accent);
     case "divider":
       return dividerBlockHtml(block, c, accent);
     case "warning":
-      return warningHtml(block, c, accent);
+      return warningHtml(block, c, accent, sectionIndex);
     case "image":
-      return imageHtml(block, c, accent, tiltFlip);
+      return imageHtml(block, c, accent, tiltFlip, sectionIndex);
     case "waxSeal":
       return waxSealHtml(block, c);
   }
@@ -4422,12 +4422,12 @@ export function generateHtml(rawConfig: Config, sections: Section[]): string {
   }
 
   let polaroidCount = 0;
-  const renderBlock = (b: Block, ec: Config, accent: string | null): string => {
+  const renderBlock = (b: Block, ec: Config, accent: string | null, sectionIndex: number): string => {
     const flip =
       b.type === "image" && b.layout === "polaroid"
         ? b.alternateTilt && polaroidCount++ % 2 === 1
         : false;
-    return blockHtml(b, ec, accent, flip);
+    return blockHtml(b, ec, accent, flip, sectionIndex);
   };
   const sectionHtml = sanitizeSections(sections).map((section, idx) => {
     const overrides = section.style ?? {};
@@ -4449,11 +4449,11 @@ export function generateHtml(rawConfig: Config, sections: Section[]): string {
       `text-align:${ec.bodyAlign};letter-spacing:${ec.bodyLetterSpacing}px;${TEXT_WRAP}">${body}</div>`;
     const blocksBefore = (section.blocks ?? [])
       .filter((b) => b.placement === "before")
-      .map((b) => renderBlock(b, ec, accent))
+      .map((b) => renderBlock(b, ec, accent, idx))
       .join("");
     const blocksAfter = (section.blocks ?? [])
       .filter((b) => b.placement === "after")
-      .map((b) => renderBlock(b, ec, accent))
+      .map((b) => renderBlock(b, ec, accent, idx))
       .join("");
     let block: string;
     if (c.detailsMode) {

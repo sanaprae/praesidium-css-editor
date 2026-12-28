@@ -86,9 +86,6 @@ const FIELDS = {
   renameSectionPreset: { name: { maxLength: 120, required: true } },
 };
 const DRAFT_KEY = "praesidium-css-editor-draft-v1";
-const SPLIT_KEY = "praesidium-css-editor-split-view-v1";
-const START_HERE_KEY = "praesidium-css-editor-start-here-v1";
-const THEME_KEY = "praesidium-css-editor-theme-v1";
 /** Fallback default-theme storage for a view the platform can't identify
  *  (bare share link): remembered in this browser only. Identified viewers
  *  keep their default on the server, per person. */
@@ -472,8 +469,12 @@ interface AvatarImage {
   fileName: string;
 }
 
-// Server payload cap is 400k characters; leave headroom for the rest.
-const SAVE_PAYLOAD_LIMIT = 395_000;
+// Browser-storage save ceiling, avatar included: localStorage is
+// shared with sibling apps on this origin and counted in UTF-16,
+// so ~150k characters keeps a handful of avatar designs from
+// exhausting the quota. Larger avatars stay session-only and can
+// still travel in a design bundle or library backup file.
+const SAVE_PAYLOAD_LIMIT = 150_000;
 // A bundle is a file, so it can carry a much larger avatar than a save.
 const BUNDLE_AVATAR_LIMIT = 3_000_000;
 const AVATAR_MAX_DIMENSION = 1024;
@@ -1644,14 +1645,9 @@ export function App() {
   // remembered; it takes effect whenever the pane is wide enough
   // (>= SPLIT_MIN_WIDTH), so a 2/3-monitor window keeps both panes.
   // Turning it off gives the single-pane tabbed layout at any width.
-  const [splitView, setSplitView] = useState<boolean>(() => {
-    if (initialUi.splitView !== null) return initialUi.splitView;
-    try {
-      return localStorage.getItem(SPLIT_KEY) !== "off";
-    } catch {
-      return true;
-    }
-  });
+  const [splitView, setSplitView] = useState<boolean>(
+    () => initialUi.splitView ?? true,
+  );
   const [paneWidth, setPaneWidth] = useState(() =>
     typeof window === "undefined" ? 0 : window.innerWidth,
   );
@@ -1682,6 +1678,9 @@ export function App() {
   const [presetTargetIdx, setPresetTargetIdx] = useState(0);
   const [presetMode, setPresetMode] = useState<SectionPresetMode>("style-blocks");
   const [presetError, setPresetError] = useState("");
+  // Full-library backup/restore (Saved tab).
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [backupError, setBackupError] = useState("");
   // Look-preset picker (Style): favorites/recents/show/sort/view are
   // per-person interface state (persisted with the rest); the search
   // text is this-visit only, so returning never opens on a stale filter.
@@ -1720,14 +1719,9 @@ export function App() {
   const [importDesignError, setImportDesignError] = useState("");
   const [importText, setImportText] = useState("");
   const [openContentGroup, setOpenContentGroup] = useState<string | null>(initialUi.contentGroup);
-  const [showStartHere, setShowStartHere] = useState<boolean>(() => {
-    if (initialUi.startHere !== null) return initialUi.startHere;
-    try {
-      return localStorage.getItem(START_HERE_KEY) !== "dismissed";
-    } catch {
-      return true;
-    }
-  });
+  const [showStartHere, setShowStartHere] = useState<boolean>(
+    () => initialUi.startHere ?? true,
+  );
   const editorPaneRef = useRef<HTMLElement | null>(null);
   const previewPaneRef = useRef<HTMLDivElement | null>(null);
   /** Viewer id once the platform identifies who is viewing, if it does. */
@@ -1928,16 +1922,9 @@ export function App() {
     () => [DEFAULT_EDITOR_THEME, ...PRESETS.map(editorThemeForPreset)],
     [],
   );
-  const [themeId, setThemeId] = useState<string>(() => {
-    if (initialUi.themeId !== null) return initialUi.themeId;
-    try {
-      const stored = localStorage.getItem(THEME_KEY);
-      if (stored && PRESETS.some((p) => p.name === stored)) return stored;
-    } catch {
-      // storage blocked: default theme for this session
-    }
-    return "default";
-  });
+  const [themeId, setThemeId] = useState<string>(
+    () => initialUi.themeId ?? "default",
+  );
   const [showThemePicker, setShowThemePicker] = useState(false);
   const editorTheme =
     editorThemes.find((t) => t.id === themeId) ?? DEFAULT_EDITOR_THEME;
@@ -2165,9 +2152,16 @@ export function App() {
   }
 
   // Ctrl/Cmd+Z undo, Shift+Ctrl/Cmd+Z and Ctrl+Y redo — except while
-  // typing in a field, where the browser's own text undo wins.
+  // typing in a field, where the browser's own text undo wins. The
+  // listener binds once and reads the latest undo/redo through a ref,
+  // so it doesn't re-attach on every keystroke or slider tick.
+  const undoRedoRef = useRef({ undo, redo });
+  undoRedoRef.current = { undo, redo };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // Alt/AltGr combos are not undo shortcuts (and on some layouts
+      // AltGr+Z types a character).
+      if (e.altKey) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -2181,16 +2175,16 @@ export function App() {
       const key = e.key.toLowerCase();
       if ((e.ctrlKey || e.metaKey) && key === "z") {
         e.preventDefault();
-        if (e.shiftKey) redo();
-        else undo();
+        if (e.shiftKey) undoRedoRef.current.redo();
+        else undoRedoRef.current.undo();
       } else if (e.ctrlKey && !e.metaKey && key === "y") {
         e.preventDefault();
-        redo();
+        undoRedoRef.current.redo();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  });
+  }, []);
 
   const html = useMemo(() => generateHtml(config, sections), [config, sections]);
   const plaintext = useMemo(
@@ -3901,6 +3895,131 @@ export function App() {
   function download(filename: string, text: string, type: string) {
     downloadBlob(filename, new Blob([text], { type }));
   }
+
+  // Full-library backup: every saved design and section preset in one
+  // JSON file (single-design bundles in In / Out don't carry section
+  // presets). Restoring adds copies alongside what's already here —
+  // it never overwrites or deletes — so restoring the same backup
+  // twice duplicates rather than clobbers.
+  function downloadLibraryBackup() {
+    const backup = {
+      kind: "praesidium-css-editor-library",
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      designs: (designs.data?.designs ?? []).map((d) => ({
+        name: d.name,
+        payload: d.payload,
+        updated_at: d.updated_at,
+      })),
+      sectionPresets: (sectionPresets.data?.presets ?? []).map((preset) => ({
+        name: preset.name,
+        payload: preset.payload,
+        updated_at: preset.updated_at,
+      })),
+    };
+    download(
+      "praesidium-css-editor-library-backup.json",
+      JSON.stringify(backup, null, 2),
+      "application/json",
+    );
+    setBackupError("");
+    setNotice(
+      `Library backup downloaded — ${backup.designs.length} saved design${backup.designs.length === 1 ? "" : "s"} and ${backup.sectionPresets.length} section preset${backup.sectionPresets.length === 1 ? "" : "s"}.`,
+    );
+  }
+
+  async function restoreLibraryBackup(file: File) {
+    setBackupBusy(true);
+    setBackupError("");
+    try {
+      if (file.size > 20_000_000) {
+        throw new Error("That backup file is too large to restore here.");
+      }
+      const parsed = JSON.parse(await file.text()) as {
+        kind?: unknown;
+        designs?: unknown;
+        sectionPresets?: unknown;
+      };
+      if (
+        parsed.kind !== "praesidium-css-editor-library" ||
+        !Array.isArray(parsed.designs) ||
+        !Array.isArray(parsed.sectionPresets)
+      ) {
+        throw new Error(
+          "That isn't a library backup from this editor (Saved → Download backup).",
+        );
+      }
+      if (parsed.designs.length > 200 || parsed.sectionPresets.length > 200) {
+        throw new Error("That backup holds more entries than a restore allows (200 of each).");
+      }
+      const entries = (
+        rows: unknown[],
+        payloadLimit: number,
+      ): { name: string; payload: string }[] =>
+        rows.map((row) => {
+          const entry = row as { name?: unknown; payload?: unknown };
+          if (
+            typeof entry.name !== "string" ||
+            !entry.name.trim() ||
+            typeof entry.payload !== "string" ||
+            entry.payload.length < 2 ||
+            entry.payload.length > payloadLimit
+          ) {
+            throw new Error("That backup contains an entry that can't be restored.");
+          }
+          const payload: unknown = JSON.parse(entry.payload);
+          if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+            throw new Error("That backup contains an entry that can't be restored.");
+          }
+          return { name: entry.name.trim().slice(0, 120), payload: entry.payload };
+        });
+      const designEntries = entries(parsed.designs, 400_000);
+      const presetEntries = entries(parsed.sectionPresets, 200_000);
+      let restoredDesigns = 0;
+      let restoredPresets = 0;
+      const failures: string[] = [];
+      for (const entry of designEntries) {
+        try {
+          await api.saveDesign({ id: null, name: entry.name, payload: entry.payload });
+          restoredDesigns += 1;
+        } catch (error) {
+          failures.push(
+            `“${entry.name}” (${error instanceof Error ? error.message : "couldn't save"})`,
+          );
+        }
+      }
+      for (const entry of presetEntries) {
+        try {
+          await api.saveSectionPreset({
+            id: null,
+            name: entry.name,
+            payload: entry.payload,
+          });
+          restoredPresets += 1;
+        } catch (error) {
+          failures.push(
+            `preset “${entry.name}” (${error instanceof Error ? error.message : "couldn't save"})`,
+          );
+        }
+      }
+      invalidate();
+      invalidatePresets();
+      const summary = `Restored ${restoredDesigns} saved design${restoredDesigns === 1 ? "" : "s"} and ${restoredPresets} section preset${restoredPresets === 1 ? "" : "s"} as new copies.`;
+      if (failures.length) {
+        setBackupError(`${summary} Couldn't restore: ${failures.join("; ")}`);
+      } else {
+        setNotice(summary);
+      }
+    } catch (error) {
+      setBackupError(
+        error instanceof Error
+          ? error.message
+          : "That backup couldn't be restored.",
+      );
+    } finally {
+      setBackupBusy(false);
+    }
+  }
   function loadDesign(
     design: { id: number; name: string; payload: string },
     keepTab = false,
@@ -4902,8 +5021,8 @@ export function App() {
       <Note>
         A section preset saves one section's whole setup — its style
         overrides (panel, paper, tilt, closing), its blocks with their
-        settings, and its heading and body — under a name, in your own
-        private library. Presets persist across designs, so a setup you
+        settings, and its heading and body — under a name, in this
+        browser's library. Presets persist across designs, so a setup you
         built for one section (the banner section, say) can dress the
         others and keep the theme consistent. Applying defaults to style
         + blocks and keeps the target section's own heading and body;
@@ -4960,9 +5079,9 @@ export function App() {
       )}
       {sectionPresets.data && !sectionPresets.data.canSave && (
         <p className="text-sm text-[var(--danger)]">
-          This view isn't signed in as a specific person, so there's no
-          private library to save presets into. Duplicate a section
-          instead to reuse its setup within this design.
+          This browser is blocking local storage, so there's no library
+          to save presets into. Duplicate a section instead to reuse its
+          setup within this design.
         </p>
       )}
       <div className="flex flex-col gap-2 border-t border-[var(--border)] pt-3">
@@ -5102,8 +5221,8 @@ export function App() {
         )}
         {designs.data && !designs.data.canSave && (
           <p className="mt-1 text-[13px] text-[var(--danger)]">
-            This view isn't signed in as a specific person, so there's
-            no private library of saved designs to bring pieces from.
+            This browser is blocking local storage, so there's no
+            library of saved designs to bring pieces from.
           </p>
         )}
         {designs.data?.canSave && rows.length === 0 && (
@@ -6510,7 +6629,7 @@ export function App() {
           <a className="underline" href="https://rentry.co/jaielements" target="_blank" rel="noreferrer">
             Puppy&apos;s JAI Page Breakdown
           </a>{" "}
-          (Puppy / Permanent) — what Janitor strips, and the font catalog, were
+          (Puppy (Permanent)) — what Janitor strips, and the font catalog, were
           learned from these.
         </p>
         <p>
@@ -6618,12 +6737,12 @@ export function App() {
       {saveError && <p role="alert" className="text-sm text-[var(--danger)]">{saveError}</p>}
       <Note>
         Saved designs live in this browser only — no account, no server.
-        Clearing browser data erases them, so keep a design bundle from
-        In / Out as your backup. Character-card
+        Clearing browser data erases them, so keep a library backup
+        (below) or a design bundle from In / Out. Character-card
         fields save with the design (the avatar image too, when it fits — the
         card panel in In / Out says which).{" "}
         {placeSync === "browser"
-          ? "Your in-progress work and where you left the interface are kept in this browser."
+          ? "This browser is blocking storage, so your in-progress work and interface place can't be kept after you leave. Copy a design bundle from In / Out to keep your work."
           : placeSync === "error"
             ? "Keeping your in-progress work and interface place hit a snag — browser storage may be full. Your work is still in the editor; deleting saved designs or section presets you no longer need frees room."
             : placeSync === "unknown"
@@ -6635,8 +6754,8 @@ export function App() {
       </Note>
       {designs.data && !designs.data.canSave && (
         <p className="text-sm text-[var(--danger)]">
-          This browser isn't allowing storage, so there's no library to save
-          into. Copy a design bundle from In / Out to keep your work.
+          This browser is blocking local storage, so there's no library to
+          save into. Copy a design bundle from In / Out to keep your work.
         </p>
       )}
       <div className="flex flex-col gap-2">
@@ -6731,6 +6850,50 @@ export function App() {
             </div>
           </div>
         ))}
+      </div>
+      <div className="flex flex-col gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3">
+        <p className="text-sm font-semibold text-[var(--text)]">Library backup</p>
+        <Note>
+          Download every saved design and section preset in one JSON file.
+          Restoring adds copies alongside what's already here — it never
+          overwrites or deletes — so it's safe to restore into a library
+          that already has work in it. A design whose avatar is too large
+          for this library's save limit reports why and the rest still
+          restore.
+        </Note>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            className="rounded-md border border-[var(--border)] px-3 py-2 text-sm text-[var(--text)] disabled:opacity-50"
+            disabled={backupBusy || !designs.data || !sectionPresets.data}
+            onClick={downloadLibraryBackup}
+          >
+            Download backup (JSON)
+          </button>
+          <label className="flex flex-col gap-1 text-sm font-medium text-[var(--text)]">
+            <span>Restore from backup…</span>
+            <input
+              aria-label="Restore library backup file"
+              type="file"
+              accept="application/json,.json"
+              className="max-w-full text-sm text-[var(--text)]"
+              disabled={backupBusy}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                if (file) void restoreLibraryBackup(file);
+              }}
+            />
+          </label>
+        </div>
+        {backupBusy && (
+          <p className="text-sm text-[var(--dim)]">Restoring backup…</p>
+        )}
+        {backupError && (
+          <p role="alert" className="text-sm text-[var(--danger)]">
+            {backupError}
+          </p>
+        )}
       </div>
       {creditsSection}
     </div>
@@ -6930,9 +7093,9 @@ export function App() {
                     ? `Your default: ${defaultTheme.name} — it loads each time you open the editor. Choosing another theme below applies it for this visit; set it as your default to keep it.`
                     : defaultThemeId
                       ? "Your saved default theme is no longer available. Clear it, or set the current theme as your new default."
-                      : "No default set — the editor remembers your last theme for you. Set the current theme as your default and it will load on a fresh browser or after a reset, too."}
+                      : "No default set — the editor remembers your last theme for you. Set the current theme as your default and it will load on future visits in this browser, until site data is cleared."}
                 {themePreferenceSettled && !canSaveThemeDefault
-                  ? " This view isn't signed in, so a default can only be remembered in this browser, not carried to a fresh one."
+                  ? " This browser is blocking storage, so a default theme can't be remembered here."
                   : ""}
               </p>
               <button
@@ -7107,7 +7270,8 @@ export function App() {
               >
                 <span className="block text-sm font-bold text-[var(--text)]">4. Saved</span>
                 <span className="mt-0.5 block text-[13px] leading-snug text-[var(--dim)]">
-                  Your own designs, private per person.
+                  Saved in this browser only — download a library backup
+                  here, or copy a design bundle in In / Out, to back up.
                 </span>
               </button>
             </div>

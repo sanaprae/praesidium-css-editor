@@ -22,6 +22,7 @@ import {
   moveBlockOrder,
   newBlockId,
   orderBlocks,
+  polaroidCaptionInk,
   setBlockPlacement,
   singleBlockWarnings,
   type Block,
@@ -730,7 +731,7 @@ function ImageFields({
           onChange={(v) => set("swipeHint", v)}
         />
       )}
-      <NullableColor label="Caption color" aria={`${ctx.prefix} caption color`} value={block.captionColor} inherited={block.layout === "polaroid" ? "#2a2620" : ctx.eff.captionColor} onChange={(v) => set("captionColor", v)} />
+      <NullableColor label="Caption color" aria={`${ctx.prefix} caption color`} value={block.captionColor} inherited={block.layout === "polaroid" ? polaroidCaptionInk(block.polaroidVariant) : ctx.eff.captionColor} onChange={(v) => set("captionColor", v)} />
       <NullableSize label="Caption size" aria={`${ctx.prefix} caption size`} value={block.captionSize} inherited={ctx.eff.captionSize} onChange={(v) => set("captionSize", v)} />
     </>
   );
@@ -901,9 +902,9 @@ export function BlockEditor({
               prefix,
               eff,
               accentInherited: accent ?? eff.ruleColor,
-              panelInherited: blockPanelBg(eff),
+              panelInherited: blockPanelBg(eff, sectionIndex),
             };
-            const warnings = singleBlockWarnings(config, section, block, accent);
+            const warnings = singleBlockWarnings(config, section, block, accent, sectionIndex);
             // The body marker sits where the body text loads in the
             // export sequence: after the last before-body block.
             const bodyMarkerBefore =

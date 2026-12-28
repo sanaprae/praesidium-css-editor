@@ -16,17 +16,23 @@ your browser:
 - **Saved designs, section presets, your in-progress draft, interface
   state, and your default editor theme live in this browser's
   localStorage.** There is no server copy.
-- Clearing browser data erases them. The **In / Out** tab's design
-  bundle is the backup format: copy one out before clearing, paste it
-  back to restore the exact look (content, style variables, card
+- Clearing browser data erases them. Back up first: **Saved →
+  Download backup (JSON)** carries every saved design and section
+  preset in one file, and restoring it adds copies alongside what's
+  already there. For a single design, the **In / Out** tab's design
+  bundle restores the exact look (content, style variables, card
   fields, and avatar when it fits).
+- Anyone using this same browser profile can see saved designs —
+  there is no account or password. On a shared computer, treat the
+  library as visible to whoever sits down at that browser.
 - Browser storage is finite and shared with other apps on the same
   site. A saved design — avatar image included — is capped at about
-  400 KB, and an avatar too large for that stays in the editor for the
-  session (a design bundle can still carry it). If storage fills up,
-  the editor says so instead of failing silently: copy out bundles for
-  what you want to keep, delete saved designs or section presets you
-  no longer need, then save again.
+  150 KB so a few avatar designs can't exhaust the shared quota, and
+  an avatar too large for that stays in the editor for the session
+  (a design bundle or library backup can still carry it). If storage
+  fills up, the editor says so instead of failing silently: download
+  a library backup for what you want to keep, delete saved designs
+  or section presets you no longer need, then save again.
 - Export targets JanitorAI's rules as verified by live testing: inline
   styles only (no classes, style tags, CSS variables, `gap`, `url()`,
   pseudo-elements, or keyframes in the bio HTML), and character cards
@@ -54,12 +60,22 @@ npm run build    # static site in dist/
 npm run preview  # preview the built site
 ```
 
-`dist/` is plain HTML/CSS/JS with relative asset paths, so it works
-from any static host, including a project subpath such as GitHub Pages
-(`https://<user>.github.io/praesidium-css-editor/`).
+`dist/` is plain HTML/CSS/JS with relative asset paths (`base: "./"`),
+so it works from any static host, including a project subpath such as
+GitHub Pages (`https://<user>.github.io/praesidium-css-editor/`).
+
+## Hosting on GitHub Pages
+
+This repo includes `.github/workflows/deploy.yml`, which builds with
+Bun (`bun install --frozen-lockfile`, then `bun run build` — typecheck
+plus Vite) and deploys `dist/` to GitHub Pages on every push to
+`main`. To turn it on: **Settings → Pages → Build and deployment →
+Source: GitHub Actions**. No other configuration is needed; the
+relative asset base makes the project subpath work as-is.
 
 ## Credits
 
+Full credits and preset terms are in [CREDITS.md](CREDITS.md).
 Courtesy credit for the community resources this editor learned from.
 Knowledge only — no one's code, templates, or class names are copied
 into the editor or its presets; techniques are reimplemented.

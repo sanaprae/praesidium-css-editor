@@ -5,3 +5,7 @@ dist/
 *.db-wal
 .DS_Store
 *.local
+.env
+.env.*
+!.env.example
+vendor/

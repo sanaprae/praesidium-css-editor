@@ -18,17 +18,17 @@
 // per-path, so unprefixed keys would collide with the other app and
 // both apps draw on one shared storage quota.
 //
-// The draft, interface-state, and default-theme keys are deliberately
-// the exact keys the UI writes its instant-restore cache under
-// (draft/ui scoped by the constant "static" cache namespace), so each
-// of those is stored once, not twice. On a shared quota, a duplicate
-// draft copy is room saved designs can't use.
+// The draft and interface-state keys are the UI's own unscoped keys,
+// and getViewerState returns cacheKey: null so the UI writes no
+// second, cache-namespaced copy of either — each is stored exactly
+// once. On a shared quota, a duplicate draft copy is room saved
+// designs can't use.
 const PREFIX = "praesidium-css-editor-";
 const DESIGNS_KEY = `${PREFIX}designs-v1`;
 const PRESETS_KEY = `${PREFIX}section-presets-v1`;
 const THEME_KEY = `${PREFIX}default-theme-v1`;
-const UI_STATE_KEY = `${PREFIX}ui-v1:static`;
-const DRAFT_KEY = `${PREFIX}draft-v1:static`;
+const UI_STATE_KEY = `${PREFIX}ui-v1`;
+const DRAFT_KEY = `${PREFIX}draft-v1`;
 
 // Earlier static builds spelled these keys with a colon prefix
 // ("praesidium-css-editor:designs-v1", …) and kept the draft/UI/theme
@@ -36,6 +36,10 @@ const DRAFT_KEY = `${PREFIX}draft-v1:static`;
 // current keys once, then drop the old ones so they stop taking
 // quota. A current copy always wins over a legacy one.
 const LEGACY_KEYS: [string, string][] = [
+  // The ":static"-suffixed draft/UI keys an earlier build wrote twice
+  // (once here, once as the UI's cache copy under the same key).
+  [`${PREFIX}draft-v1:static`, DRAFT_KEY],
+  [`${PREFIX}ui-v1:static`, UI_STATE_KEY],
   ["praesidium-css-editor:designs-v1", DESIGNS_KEY],
   ["praesidium-css-editor:section-presets-v1", PRESETS_KEY],
   ["praesidium-css-editor:default-theme-v1", THEME_KEY],
@@ -60,6 +64,22 @@ function migrateLegacyKeys(): void {
 }
 
 migrateLegacyKeys();
+
+/**
+ * Real write probe: canSave must not promise saving in a browser
+ * that blocks storage (private mode, site data off) or whose shared
+ * quota is already full. Writes and removes a one-byte key.
+ */
+function storageAvailable(): boolean {
+  try {
+    const probe = `${PREFIX}storage-probe`;
+    localStorage.setItem(probe, "1");
+    localStorage.removeItem(probe);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 interface StoredDesign {
   id: number;
@@ -130,16 +150,20 @@ function checkName(name: string): string {
   return trimmed.slice(0, 120);
 }
 
-// Per-item caps, mirroring the limits the UI already designs around:
-// a saved design (card avatar included, as base64) stays under
-// ~400 KB and a section preset under ~200 KB, so no single save can
-// swallow a large share of the shared per-origin quota. The UI only
-// puts the avatar into a save when the whole payload fits; a larger
-// avatar stays session-only and can still travel in a design bundle,
-// which is a file and never touches localStorage.
+// Per-item caps. The UI's own save ceiling is ~150 KB total (see
+// SAVE_PAYLOAD_LIMIT in App.tsx), avatar included: localStorage
+// counts UTF-16, so a 400 KB payload costs ~800 KB of the ~5 MB
+// quota this origin shares with the profile editor, and a handful
+// of avatar designs could starve both apps. The payload cap here
+// stays at 400 KB only so restoring a library backup made elsewhere
+// (or duplicating an older, larger save) isn't refused outright;
+// the avatar cap is the hard one. A larger avatar stays
+// session-only and can still travel in a design bundle or library
+// backup file, which never touches localStorage. Section presets
+// stay under ~200 KB.
 const DESIGN_PAYLOAD_LIMIT = 400_000;
 const PRESET_PAYLOAD_LIMIT = 200_000;
-const AVATAR_DATA_URL_LIMIT = 395_000;
+const AVATAR_DATA_URL_LIMIT = 150_000;
 
 function checkPayload(payload: string, what: string, limit: number): void {
   if (payload.length < 2 || payload.length > limit) {
@@ -183,7 +207,7 @@ export const api = {
       designs: [...designs].sort((a, b) =>
         b.updated_at.localeCompare(a.updated_at),
       ),
-      canSave: true,
+      canSave: storageAvailable(),
     };
   },
 
@@ -252,7 +276,7 @@ export const api = {
     } catch {
       themeId = null;
     }
-    return { themeId, canSave: true };
+    return { themeId, canSave: storageAvailable() };
   },
 
   async setThemePreference(args: { themeId: string | null }) {
@@ -265,7 +289,7 @@ export const api = {
     } else {
       writeValue(THEME_KEY, args.themeId);
     }
-    return { themeId: args.themeId, canSave: true };
+    return { themeId: args.themeId, canSave: storageAvailable() };
   },
 
   async getViewerState(_args: Record<string, never>) {
@@ -278,15 +302,14 @@ export const api = {
       uiState = null;
       draft = null;
     }
-    // One browser, one library: the cache namespace is constant.
-    return { uiState, draft, canSave: true, cacheKey: "static" };
+    // One browser, one library, one copy: cacheKey null tells the
+    // UI not to write a second cache-namespaced draft/UI copy.
+    return { uiState, draft, canSave: storageAvailable(), cacheKey: null };
   },
 
   async saveViewerState(args: { uiState?: string; draft?: string }) {
-    // No size cap here beyond the browser's own quota: the UI writes
-    // these same keys as its instant-restore cache, so refusing here
-    // would only report an error for a copy that already landed. The
-    // draft never carries the avatar image. A quota failure still
+    // No size cap here beyond the browser's own quota. The draft
+    // never carries the avatar image. A quota failure still
     // throws from writeValue below, which is how a full storage
     // surfaces in the interface.
     // A write whose savedAt stamp is older than the stored copy's is
@@ -319,7 +342,7 @@ export const api = {
       presets: [...presets].sort((a, b) =>
         b.updated_at.localeCompare(a.updated_at),
       ),
-      canSave: true,
+      canSave: storageAvailable(),
     };
   },
 
