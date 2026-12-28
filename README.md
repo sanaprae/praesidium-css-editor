@@ -30,7 +30,10 @@ Not affiliated with JanitorAI. JanitorAI can change what it accepts;
 if an export stops working there, that's theirs to change and this
 editor's to chase.
 
-<!-- Support link (Ko-fi) goes here when it's ready. -->
+## Support
+
+If the editor's useful to you, tips are welcome on
+[Ko-fi](https://ko-fi.com/sanaprae).
 
 ## Running it yourself
 

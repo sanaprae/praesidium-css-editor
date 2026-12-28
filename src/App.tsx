@@ -6488,8 +6488,8 @@ export function App() {
 
   // Credits & terms: courtesy credit for the community resources this
   // editor learned from (knowledge only — no one's code, templates, or
-  // class names are copied into the editor or its presets), plus the
-  // preset-use terms. A support (Ko-fi) link slots in here later.
+  // class names are copied into the editor or its presets), the
+  // preset-use terms, and the support (Ko-fi) link.
   const creditsSection = (
     <details className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3">
       <summary className="cursor-pointer text-sm font-semibold text-[var(--text)]">
@@ -6546,6 +6546,14 @@ export function App() {
           design appears. Please don&apos;t resell the presets themselves or
           claim them as your own work. The editor&apos;s code is MIT-licensed
           (see the repository LICENSE).
+        </p>
+        <p>
+          <strong>Support:</strong> if the editor&apos;s useful to you, tips
+          are welcome on{" "}
+          <a className="underline" href="https://ko-fi.com/sanaprae" target="_blank" rel="noreferrer">
+            Ko-fi (ko-fi.com/sanaprae)
+          </a>
+          .
         </p>
         <p className="text-[var(--dim)]">
           Not affiliated with JanitorAI. JanitorAI can change what it accepts;
