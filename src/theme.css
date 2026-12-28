@@ -1,0 +1,103 @@
+@import "tailwindcss";
+
+@theme {
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 16px;
+  --text-base--line-height: 24px;
+  --text-lg: 18px;
+  --text-lg--line-height: 28px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+  --text-3xl: 30px;
+  --text-3xl--line-height: 36px;
+}
+
+:root {
+  color-scheme: light dark;
+  --bg: #d9e2d6;
+  --surface: #f7f9f4;
+  --surface2: #e3ebdf;
+  --text: #14211a;
+  --dim: #3d5144;
+  --border: #7e977f;
+  --border-strong: #546e58;
+  --accent: #24513c;
+  --on-accent: #ffffff;
+  --brass: #6e521f;
+  --danger: #8f2b23;
+  --on-danger: #ffffff;
+  --header-bg: #e8efe4;
+  --header-hover: #d7e4d2;
+  --header-open-bg: #c9decb;
+  --input-bg: #ffffff;
+  --focus: #17452f;
+  --radius: 10px;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface2);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0a0f0c;
+    --surface: #141e17;
+    --surface2: #1e2b21;
+    --text: #eef4ec;
+    --dim: #b7c9ba;
+    --border: #546e5c;
+    --border-strong: #7d9a86;
+    --accent: #7fb59b;
+    --on-accent: #0a140e;
+    --brass: #dcb877;
+    --danger: #f0a49b;
+    --on-danger: #3d130e;
+    --header-bg: #1a271e;
+    --header-hover: #24382a;
+    --header-open-bg: #2a4a36;
+    --input-bg: #0f1712;
+    --focus: #a8d8bc;
+  }
+}
+
+@layer utilities {
+  .pb-safe {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+}
+
+@layer base {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2.25rem;
+  }
+  input[type="range"] {
+    accent-color: var(--accent);
+  }
+  input[type="checkbox"] {
+    accent-color: var(--accent);
+  }
+  input[type="color"] {
+    padding: 0;
+    border: 1px solid var(--border-strong);
+    background: none;
+    cursor: pointer;
+  }
+  ::placeholder {
+    color: var(--dim);
+    opacity: 1;
+  }
+  :focus-visible {
+    outline: 3px solid var(--focus);
+    outline-offset: 2px;
+  }
+  .editor-scroll {
+    scrollbar-gutter: stable;
+    overscroll-behavior: contain;
+  }
+}
