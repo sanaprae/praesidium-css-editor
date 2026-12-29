@@ -1,4 +1,4 @@
-import { Fragment } from "react";
+import { Fragment, useState } from "react";
 import {
   Accordion,
   ColorField,
@@ -27,11 +27,13 @@ import {
   singleBlockWarnings,
   type Block,
   type BlockType,
+  type CalloutBlock,
   type ChipRowBlock,
   type CollapsibleBlock,
   type Config,
   type DividerBlock,
   type ImageBlock,
+  type MetaStripBlock,
   type Section,
   type SectionHeaderBlock,
   type WarningBlock,
@@ -191,6 +193,36 @@ function moveItem<T>(items: T[], index: number, direction: -1 | 1): T[] {
   return next;
 }
 
+const COLLAPSIBLE_STARTERS: {
+  name: string;
+  label: string;
+  sideLabel: string;
+  body: string;
+  variant: CollapsibleBlock["variant"];
+}[] = [
+  {
+    name: "Content notes",
+    label: "Content notes",
+    sideLabel: "READ FIRST",
+    body: "Themes present in this bot, stated plainly.\n\nWhat is **not** present, and where the hard lines sit.",
+    variant: "redacted",
+  },
+  {
+    name: "Cast",
+    label: "Cast",
+    sideLabel: "WHO'S WHO",
+    body: "**Name** — role, relation, one distinguishing detail.\n\n**Name** — role, relation, one distinguishing detail.",
+    variant: "ledger",
+  },
+  {
+    name: "World rules",
+    label: "World rules",
+    sideLabel: "HOW IT WORKS",
+    body: "The rule a reader needs before the first message.\n\nThe exception, and what it costs.",
+    variant: "ledger",
+  },
+];
+
 function CollapsibleFields({
   block,
   ctx,
@@ -202,8 +234,75 @@ function CollapsibleFields({
 }) {
   const set = <K extends keyof CollapsibleBlock>(key: K, value: CollapsibleBlock[K]) =>
     update({ ...block, [key]: value });
+  const [pendingStarter, setPendingStarter] = useState<string | null>(null);
+  const applyStarter = (starter: (typeof COLLAPSIBLE_STARTERS)[number]) => {
+    update({
+      ...block,
+      label: starter.label,
+      sideLabel: starter.sideLabel,
+      body: starter.body,
+      variant: starter.variant,
+    });
+    setPendingStarter(null);
+  };
+  const bodyIsStarterOrEmpty =
+    !block.body.trim() ||
+    COLLAPSIBLE_STARTERS.some((starter) => starter.body === block.body) ||
+    block.body ===
+      "Write the hidden text here. **Bold**, *italic*, and links work the same as section text.";
   return (
     <>
+      <div className="flex flex-col gap-2">
+        <p className="text-sm font-medium text-[var(--text)]">Starter sets</p>
+        <div className="flex flex-wrap gap-2">
+          {COLLAPSIBLE_STARTERS.map((starter) => (
+            <button
+              key={starter.name}
+              type="button"
+              aria-label={`Use ${starter.name} starter set for ${ctx.prefix}`}
+              className="rounded-md border border-[var(--border)] bg-[var(--surface2)] px-3 py-1.5 text-sm text-[var(--text)]"
+              onClick={() => {
+                // Never overwrite written text without confirmation.
+                if (bodyIsStarterOrEmpty) applyStarter(starter);
+                else setPendingStarter(starter.name);
+              }}
+            >
+              {starter.name}
+            </button>
+          ))}
+        </div>
+        {pendingStarter && (
+          <div className="flex flex-col gap-2 rounded-md border border-[var(--brass)] p-2">
+            <p className="text-sm text-[var(--text)]">
+              Replace this collapsible's label and body with the {pendingStarter}{" "}
+              starter? Your current text will be overwritten (Undo brings it back).
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                aria-label={`Confirm replacing ${ctx.prefix} with ${pendingStarter} starter`}
+                className="rounded-md bg-[var(--accent)] px-3 py-1.5 text-sm font-medium text-[var(--on-accent)]"
+                onClick={() => {
+                  const starter = COLLAPSIBLE_STARTERS.find(
+                    (entry) => entry.name === pendingStarter,
+                  );
+                  if (starter) applyStarter(starter);
+                }}
+              >
+                Replace text
+              </button>
+              <button
+                type="button"
+                aria-label={`Keep current text in ${ctx.prefix}`}
+                className="rounded-md border border-[var(--border)] px-3 py-1.5 text-sm text-[var(--text)]"
+                onClick={() => setPendingStarter(null)}
+              >
+                Keep mine
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
       <TextField label="Label" ariaLabel={`${ctx.prefix} label`} value={block.label} onChange={(v) => set("label", v)} />
       <TextField
         label="Side label (optional)"
@@ -227,6 +326,8 @@ function CollapsibleFields({
           { label: "Plain panel", value: "plain" },
           { label: "Hazard stripes header", value: "hazard" },
           { label: "Accent bar", value: "accent" },
+          { label: "Redacted dossier (dark mono header)", value: "redacted" },
+          { label: "Ledger drawer (ruled archive)", value: "ledger" },
         ]}
         onChange={(v) => set("variant", v as CollapsibleBlock["variant"])}
       />
@@ -574,6 +675,147 @@ function WarningFields({
   );
 }
 
+function CalloutFields({
+  block,
+  ctx,
+  update,
+}: {
+  block: CalloutBlock;
+  ctx: EditorCtx;
+  update: (next: CalloutBlock) => void;
+}) {
+  const set = <K extends keyof CalloutBlock>(key: K, value: CalloutBlock[K]) =>
+    update({ ...block, [key]: value });
+  return (
+    <>
+      <SelectField
+        label="Kind"
+        ariaLabel={`${ctx.prefix} kind`}
+        value={block.kind}
+        options={[
+          { label: "Margin note (quiet side-callout)", value: "margin" },
+          { label: "Pull-quote (accent bars, attribution below)", value: "quote" },
+          { label: "Ledger entry (panel, mono header)", value: "ledger" },
+        ]}
+        onChange={(v) => set("kind", v as CalloutBlock["kind"])}
+      />
+      <TextField
+        label="Speaker / source (optional)"
+        ariaLabel={`${ctx.prefix} speaker`}
+        value={block.speaker}
+        placeholder="e.g. Ingrid, or Household ledger"
+        onChange={(v) => set("speaker", v)}
+      />
+      <TextField
+        label="Date (optional)"
+        ariaLabel={`${ctx.prefix} date`}
+        value={block.date}
+        placeholder="e.g. 12 December, or Folio 4"
+        onChange={(v) => set("date", v)}
+      />
+      <BlockTextArea
+        label="Body text"
+        aria={`${ctx.prefix} body text`}
+        value={block.body}
+        placeholder="The note, quote, or entry. Blank line = new paragraph."
+        onChange={(v) => set("body", v)}
+      />
+      <NullableColor label="Accent bar color" aria={`${ctx.prefix} accent color`} value={block.accentColor} inherited={ctx.accentInherited} onChange={(v) => set("accentColor", v)} />
+      <NullableColor label="Panel color" aria={`${ctx.prefix} panel color`} value={block.panelColor} inherited={ctx.panelInherited} onChange={(v) => set("panelColor", v)} />
+      <NullableColor label="Text color" aria={`${ctx.prefix} text color`} value={block.textColor} inherited={ctx.eff.bodyColor} onChange={(v) => set("textColor", v)} />
+      <NullableSize label="Text size" aria={`${ctx.prefix} text size`} value={block.textSize} inherited={ctx.eff.bodySize} onChange={(v) => set("textSize", v)} />
+    </>
+  );
+}
+
+function MetaStripFields({
+  block,
+  ctx,
+  update,
+}: {
+  block: MetaStripBlock;
+  ctx: EditorCtx;
+  update: (next: MetaStripBlock) => void;
+}) {
+  const set = <K extends keyof MetaStripBlock>(key: K, value: MetaStripBlock[K]) =>
+    update({ ...block, [key]: value });
+  return (
+    <>
+      <Note>
+        A running-header / metadata strip: folio, scene, date, status.
+        Items wrap onto the next line on phones.
+      </Note>
+      {block.items.map((item, i) => (
+        <div key={item.id} className="flex flex-col gap-2 rounded-md border border-[var(--border)] p-2">
+          <TextField
+            label={`Item ${i + 1} label`}
+            ariaLabel={`${ctx.prefix} item ${i + 1} label`}
+            value={item.label}
+            placeholder="e.g. Folio"
+            onChange={(v) =>
+              set("items", block.items.map((it) => (it.id === item.id ? { ...it, label: v } : it)))
+            }
+          />
+          <TextField
+            label={`Item ${i + 1} value`}
+            ariaLabel={`${ctx.prefix} item ${i + 1} value`}
+            value={item.value}
+            placeholder="e.g. 01"
+            onChange={(v) =>
+              set("items", block.items.map((it) => (it.id === item.id ? { ...it, value: v } : it)))
+            }
+          />
+          <ItemButtons
+            aria={`${ctx.prefix} item ${i + 1}`}
+            canUp={i > 0}
+            canDown={i < block.items.length - 1}
+            canRemove={block.items.length > 1}
+            onUp={() => set("items", moveItem(block.items, i, -1))}
+            onDown={() => set("items", moveItem(block.items, i, 1))}
+            onRemove={() => set("items", block.items.filter((it) => it.id !== item.id))}
+          />
+        </div>
+      ))}
+      <button
+        type="button"
+        aria-label={`Add item to ${ctx.prefix}`}
+        className="self-start rounded-md border border-[var(--border)] bg-[var(--surface2)] px-3 py-1.5 text-sm text-[var(--text)]"
+        onClick={() =>
+          set("items", [...block.items, { id: newBlockId("meta"), label: "Label", value: "" }])
+        }
+      >
+        Add item
+      </button>
+      <SelectField
+        label="Alignment"
+        ariaLabel={`${ctx.prefix} alignment`}
+        value={block.align}
+        options={[
+          { label: "Left", value: "left" },
+          { label: "Center", value: "center" },
+          { label: "Spread out (between)", value: "between" },
+        ]}
+        onChange={(v) => set("align", v as MetaStripBlock["align"])}
+      />
+      <SelectField
+        label="Rule"
+        ariaLabel={`${ctx.prefix} rule`}
+        value={block.rule}
+        options={[
+          { label: "None", value: "none" },
+          { label: "Above", value: "top" },
+          { label: "Below", value: "bottom" },
+          { label: "Above & below", value: "both" },
+        ]}
+        onChange={(v) => set("rule", v as MetaStripBlock["rule"])}
+      />
+      <NullableColor label="Accent / label color" aria={`${ctx.prefix} accent color`} value={block.accentColor} inherited={ctx.accentInherited} onChange={(v) => set("accentColor", v)} />
+      <NullableColor label="Value text color" aria={`${ctx.prefix} text color`} value={block.textColor} inherited={ctx.eff.bodyColor} onChange={(v) => set("textColor", v)} />
+      <NullableSize label="Text size" aria={`${ctx.prefix} text size`} value={block.textSize} inherited={Math.max(12, ctx.eff.bodySize - 3)} onChange={(v) => set("textSize", v)} />
+    </>
+  );
+}
+
 function ImageFields({
   block,
   ctx,
@@ -585,7 +827,22 @@ function ImageFields({
 }) {
   const set = <K extends keyof ImageBlock>(key: K, value: ImageBlock[K]) =>
     update({ ...block, [key]: value });
-  const shown = block.layout === "strip" ? block.images : block.images.slice(0, 1);
+  const shownCount =
+    block.layout === "duo" ? 2 : block.layout === "triptych" ? 3 : 1;
+  const shown =
+    block.layout === "strip"
+      ? block.images
+      : Array.from({ length: shownCount }, (_, i) =>
+          block.images[i] ?? { id: `image-slot-${i + 1}`, url: "", alt: "" },
+        );
+  const multi = block.layout === "strip" || shownCount > 1;
+  const setImage = (index: number, patch: Partial<ImageBlock["images"][number]>) => {
+    const images = [...block.images];
+    while (images.length <= index)
+      images.push({ id: newBlockId("image"), url: "", alt: "" });
+    images[index] = { ...images[index]!, ...patch };
+    set("images", images);
+  };
   return (
     <>
       <SelectField
@@ -597,6 +854,8 @@ function ImageFields({
           { label: "Polaroid (tilted mat)", value: "polaroid" },
           { label: "Portrait (tall crop)", value: "portrait" },
           { label: "Gallery strip (swipe)", value: "strip" },
+          { label: "Duo (two side by side, stacks on phones)", value: "duo" },
+          { label: "Triptych (three plates, stacks on phones)", value: "triptych" },
         ]}
         onChange={(v) => {
           const layout = v as ImageBlock["layout"];
@@ -617,22 +876,18 @@ function ImageFields({
       {shown.map((image, i) => (
         <div key={image.id} className="flex flex-col gap-2 rounded-md border border-[var(--border)] p-2">
           <TextField
-            label={block.layout === "strip" ? `Image ${i + 1} URL` : "Image URL"}
+            label={multi ? `Image ${i + 1} URL` : "Image URL"}
             ariaLabel={`${ctx.prefix} image ${i + 1} URL`}
             value={image.url}
             placeholder="Paste a Janitor-hosted image link"
-            onChange={(v) =>
-              set("images", block.images.map((im) => (im.id === image.id ? { ...im, url: v } : im)))
-            }
+            onChange={(v) => setImage(i, { url: v })}
           />
           <TextField
-            label={block.layout === "strip" ? `Image ${i + 1} alt text` : "Alt text"}
+            label={multi ? `Image ${i + 1} alt text` : "Alt text"}
             ariaLabel={`${ctx.prefix} image ${i + 1} alt text`}
             value={image.alt}
             placeholder="Describe the image for screen readers"
-            onChange={(v) =>
-              set("images", block.images.map((im) => (im.id === image.id ? { ...im, alt: v } : im)))
-            }
+            onChange={(v) => setImage(i, { alt: v })}
           />
           {block.layout === "strip" && (
             <ItemButtons
@@ -659,13 +914,28 @@ function ImageFields({
           Add image
         </button>
       )}
-      {block.layout !== "strip" && block.images.length > 1 && (
+      {block.layout !== "strip" && block.images.length > shownCount && (
         <Note>
-          Only the first image shows in this layout. Switch to gallery strip to use
-          all {block.images.length}.
+          Only the first {shownCount} image{shownCount === 1 ? "" : "s"} show in
+          this layout. Switch to gallery strip to use all {block.images.length}.
         </Note>
       )}
       <TextField label="Caption (optional)" ariaLabel={`${ctx.prefix} caption`} value={block.caption} onChange={(v) => set("caption", v)} />
+      <TextField
+        label="Badge pill (optional)"
+        ariaLabel={`${ctx.prefix} badge`}
+        value={block.badge}
+        placeholder="e.g. ARCHIVE, EXHIBIT, WINTER"
+        onChange={(v) => set("badge", v.slice(0, 40))}
+      />
+      {(block.layout === "portrait" || block.layout === "polaroid" || block.layout === "banner") && (
+        <Toggle
+          label="Fade bottom edge into the panel"
+          ariaLabel={`${ctx.prefix} edge fade`}
+          value={block.edgeFade}
+          onChange={(v) => set("edgeFade", v)}
+        />
+      )}
       <Slider label="Width" ariaLabel={`${ctx.prefix} width`} value={block.width} min={20} max={100} step={1} unit="%" onChange={(v) => set("width", v)} />
       <Slider label="Image height" ariaLabel={`${ctx.prefix} image height`} value={block.height} min={60} max={720} step={10} unit="px" onChange={(v) => set("height", v)} />
       <Slider label="Corner radius" ariaLabel={`${ctx.prefix} corner radius`} value={block.radius} min={0} max={48} step={1} unit="px" onChange={(v) => set("radius", v)} />
@@ -798,6 +1068,8 @@ const BLOCK_TYPES: BlockType[] = [
   "sectionHeader",
   "divider",
   "warning",
+  "callout",
+  "metaStrip",
   "image",
   "waxSeal",
 ];
@@ -814,6 +1086,10 @@ function blockSummary(block: Block): string {
       return block.variant;
     case "warning":
       return block.heading.trim() || "Card";
+    case "callout":
+      return block.speaker.trim() || block.kind;
+    case "metaStrip":
+      return `${block.items.length} item${block.items.length === 1 ? "" : "s"}`;
     case "image":
       return block.layout === "strip"
         ? `${block.images.length} images`
@@ -869,7 +1145,7 @@ export function BlockEditor({
   return (
     <Group
       title="Blocks in this section"
-      hint={blocks.length ? `${blocks.length} block${blocks.length === 1 ? "" : "s"}` : "collapsibles, chips, headers, dividers, cards, images, wax seals"}
+      hint={blocks.length ? `${blocks.length} block${blocks.length === 1 ? "" : "s"}` : "collapsibles, chips, headers, dividers, cards, callouts, metadata strips, images, wax seals"}
     >
       <Note>
         Blocks sit before or after this section's body text and inherit its
@@ -1001,6 +1277,12 @@ export function BlockEditor({
                 )}
                 {block.type === "warning" && (
                   <WarningFields block={block} ctx={ctx} update={replaceBlock} />
+                )}
+                {block.type === "callout" && (
+                  <CalloutFields block={block} ctx={ctx} update={replaceBlock} />
+                )}
+                {block.type === "metaStrip" && (
+                  <MetaStripFields block={block} ctx={ctx} update={replaceBlock} />
                 )}
                 {block.type === "image" && (
                   <ImageFields block={block} ctx={ctx} update={replaceBlock} />

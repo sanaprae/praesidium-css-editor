@@ -636,6 +636,9 @@ export function disabledMarkupIn(html: string): string[] {
     }
   }
   if (/@container|@property/i.test(html)) found.push("@container/@property");
+  if (/@keyframes/i.test(html)) found.push("@keyframes");
+  if (/::?(?:before|after|first-letter|first-line|marker|selection)\b/i.test(html))
+    found.push("pseudo-element");
   if (/@import/i.test(html)) found.push("@import");
   return found;
 }

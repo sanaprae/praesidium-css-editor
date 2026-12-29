@@ -33,6 +33,17 @@ your browser:
   fills up, the editor says so instead of failing silently: download
   a library backup for what you want to keep, delete saved designs
   or section presets you no longer need, then save again.
+- Blocks include collapsibles (with redacted/ledger variants and
+  Content notes / Cast / World rules starter sets), chip rows, section
+  headers, dividers, warning cards, callouts (margin note / pull-quote
+  / ledger entry), metadata strips, image slots (banner, polaroid,
+  portrait, gallery strip, duo, triptych — with badge pills and
+  bottom-edge fade), and wax seals. Typography adds embossed,
+  underline-fade, and double-shadow text effects, a small-caps
+  first-paragraph lead-in, blockquote (`>` lines) and list (`-` / `1.`
+  lines) styling, and a palette harmony helper that suggests readable
+  bold/emphasis/link colors from your accents. Greetings show
+  character and rough token counts with a chat-bubble preview.
 - Export targets JanitorAI's rules as verified by live testing: inline
   styles only (no classes, style tags, CSS variables, `gap`, `url()`,
   pseudo-elements, or keyframes in the bio HTML), and character cards

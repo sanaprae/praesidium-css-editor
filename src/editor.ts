@@ -35,6 +35,8 @@ export type SectionStyle = Partial<
     | "bodyLetterSpacing"
     | "strongColor" | "strongWeight" | "strongItalic" | "emColor" | "emWeight"
     | "emItalic" | "linkColor" | "linkWeight" | "linkItalic" | "linkUnderline"
+    | "firstParaLeadIn" | "blockquoteStyle" | "blockquoteColor"
+    | "listStyle" | "listMarkerColor"
     | "dropCap" | "dropCapSize" | "dropCapColor" | "dropCapFont"
     | "dropCapWeight" | "dropCapItalic" | "dropCapGap" | "dropCapTop"
     | "dropCapLineHeight"
@@ -60,6 +62,8 @@ export const SECTION_STYLE_KEYS = [
   "bodyLetterSpacing",
   "strongColor", "strongWeight", "strongItalic", "emColor", "emWeight",
   "emItalic", "linkColor", "linkWeight", "linkItalic", "linkUnderline",
+  "firstParaLeadIn", "blockquoteStyle", "blockquoteColor",
+  "listStyle", "listMarkerColor",
   "dropCap", "dropCapSize", "dropCapColor", "dropCapFont",
   "dropCapWeight", "dropCapItalic", "dropCapGap", "dropCapTop",
   "dropCapLineHeight",
@@ -88,6 +92,8 @@ export type BlockType =
   | "sectionHeader"
   | "divider"
   | "warning"
+  | "callout"
+  | "metaStrip"
   | "image"
   | "waxSeal";
 
@@ -103,7 +109,7 @@ export interface CollapsibleBlock extends BlockBase {
   label: string;
   sideLabel: string;
   body: string;
-  variant: "plain" | "hazard" | "accent";
+  variant: "plain" | "hazard" | "accent" | "redacted" | "ledger";
   startOpen: boolean;
   /** Optional accordion group: opening one closes siblings (details name). */
   group: string;
@@ -176,6 +182,34 @@ export interface WarningBlock extends BlockBase {
   textSize: number | null;
 }
 
+export interface CalloutBlock extends BlockBase {
+  type: "callout";
+  kind: "margin" | "quote" | "ledger";
+  speaker: string;
+  date: string;
+  body: string;
+  accentColor: string | null;
+  panelColor: string | null;
+  textColor: string | null;
+  textSize: number | null;
+}
+
+export interface MetaStripItem {
+  id: string;
+  label: string;
+  value: string;
+}
+
+export interface MetaStripBlock extends BlockBase {
+  type: "metaStrip";
+  items: MetaStripItem[];
+  align: "left" | "center" | "between";
+  rule: "none" | "top" | "bottom" | "both";
+  accentColor: string | null;
+  textColor: string | null;
+  textSize: number | null;
+}
+
 export interface ImageItem {
   id: string;
   url: string;
@@ -186,7 +220,7 @@ export interface ImageBlock extends BlockBase {
   type: "image";
   images: ImageItem[];
   caption: string;
-  layout: "banner" | "polaroid" | "portrait" | "strip";
+  layout: "banner" | "polaroid" | "portrait" | "strip" | "duo" | "triptych";
   /** Percent of the section width. */
   width: number;
   /** Rendered image height in px (banner/portrait/strip crop to it). */
@@ -211,6 +245,11 @@ export interface ImageBlock extends BlockBase {
   polaroidVariant: "classic" | "evidence" | "zine" | "seance";
   captionColor: string | null;
   captionSize: number | null;
+  /** Short pill above the image (ARCHIVE / EXHIBIT / WINTER); in flow,
+   *  never absolutely positioned, so it stays Janitor-safe. */
+  badge: string;
+  /** Bottom-edge fade on portrait/polaroid (and banner-style layouts). */
+  edgeFade: boolean;
 }
 
 export interface WaxSealBlock extends BlockBase {
@@ -236,6 +275,8 @@ export type Block =
   | SectionHeaderBlock
   | DividerBlock
   | WarningBlock
+  | CalloutBlock
+  | MetaStripBlock
   | ImageBlock
   | WaxSealBlock;
 
@@ -245,6 +286,8 @@ export const BLOCK_LABELS: Record<BlockType, string> = {
   sectionHeader: "Section header",
   divider: "Divider",
   warning: "Warning card",
+  callout: "Callout / quote",
+  metaStrip: "Metadata strip",
   image: "Image slot",
   waxSeal: "Wax seal",
 };
@@ -313,6 +356,24 @@ export function createBlock(type: BlockType): Block {
         accentColor: null, icon: "⚠",
         headingColor: null, textColor: null, panelColor: null, textSize: null,
       };
+    case "callout":
+      return {
+        id, type, placement: "after",
+        kind: "margin", speaker: "", date: "",
+        body: "A margin note, pull-quote, or ledger entry. **Bold** and *italic* work here too.",
+        accentColor: null, panelColor: null, textColor: null, textSize: null,
+      };
+    case "metaStrip":
+      return {
+        id, type, placement: "before",
+        items: [
+          { id: newBlockId("meta"), label: "Folio", value: "01" },
+          { id: newBlockId("meta"), label: "Scene", value: "Arrival" },
+          { id: newBlockId("meta"), label: "Date", value: "" },
+        ],
+        align: "between", rule: "both",
+        accentColor: null, textColor: null, textSize: null,
+      };
     case "image":
       return {
         id, type, placement: "after",
@@ -322,6 +383,7 @@ export function createBlock(type: BlockType): Block {
         rotation: -2, swipeHint: "Swipe →", filter: "none", chin: 44,
         alternateTilt: false, tape: false, tapeColor: null, polaroidVariant: "classic",
         captionColor: null, captionSize: null,
+        badge: "", edgeFade: false,
       };
     case "waxSeal":
       return {
@@ -340,6 +402,7 @@ export function cloneBlock(block: Block): Block {
   if (clone.type === "chipRow") clone.chips.forEach((chip) => (chip.id = newBlockId("chip")));
   if (clone.type === "warning") clone.tiers.forEach((tier) => (tier.id = newBlockId("tier")));
   if (clone.type === "image") clone.images.forEach((image) => (image.id = newBlockId("image")));
+  if (clone.type === "metaStrip") clone.items.forEach((item) => (item.id = newBlockId("meta")));
   return clone;
 }
 
@@ -666,6 +729,14 @@ export interface Config {
   linkWeight: number;
   linkItalic: boolean;
   linkUnderline: boolean;
+  /** Small-caps lead-in on each section's first paragraph. */
+  firstParaLeadIn: boolean;
+  /** Blockquote (> lines) treatment: bar | panel | ledger | plain. */
+  blockquoteStyle: string;
+  blockquoteColor: string;
+  /** List marker style: disc | dash | diamond | number. */
+  listStyle: string;
+  listMarkerColor: string;
   dropCap: string; // none | first | each (per-section: each = on, none = off)
   dropCapSize: number;
   dropCapColor: string;
@@ -973,6 +1044,11 @@ export const DEFAULT_CONFIG: Config = {
   linkWeight: 400,
   linkItalic: false,
   linkUnderline: true,
+  firstParaLeadIn: false,
+  blockquoteStyle: "bar",
+  blockquoteColor: "#c9a35c",
+  listStyle: "disc",
+  listMarkerColor: "#c9a35c",
   dropCap: "none",
   dropCapSize: 3.1,
   dropCapColor: "#c9a35c",
@@ -1219,6 +1295,11 @@ const LOOK_BASE: Omit<PresetStyle, keyof PresetCore> = {
   linkWeight: 600,
   linkItalic: false,
   linkUnderline: true,
+  firstParaLeadIn: false,
+  blockquoteStyle: "bar",
+  blockquoteColor: "#c9a35c",
+  listStyle: "disc",
+  listMarkerColor: "#c9a35c",
   dropCap: "none",
   dropCapSize: 3.2,
   dropCapWeight: 600,
@@ -2483,6 +2564,26 @@ function textEffectCss(effect: string, effectColor: string): string {
       );
     case "chromatic":
       return `text-shadow:2px 0 ${effectColor},-2px 0 ${mixHex(effectColor, "#2e7f9e", 0.72)};`;
+    case "embossed":
+      // Raised lettering: light rim above, soft shadow below. Reads on
+      // dark ink; the effect color tints the rim.
+      return (
+        `text-shadow:0 -1px 0 ${hexToRgba(effectColor, 85)},` +
+        `0 1px 1px rgba(0,0,0,0.55),0 2px 3px rgba(0,0,0,0.35);`
+      );
+    case "underline-fade":
+      // Gradient bottom rule painted behind the text's lower edge —
+      // background, not border, so it fades out at both ends.
+      return (
+        `background-image:linear-gradient(90deg,transparent,${effectColor} 18%,` +
+        `${effectColor} 82%,transparent);background-repeat:no-repeat;` +
+        `background-position:0 100%;background-size:100% 3px;padding-bottom:5px;`
+      );
+    case "double-shadow":
+      return (
+        `text-shadow:2px 2px 0 ${hexToRgba(effectColor, 80)},` +
+        `4px 4px 0 rgba(0,0,0,0.32);`
+      );
     case "foil": {
       const light = mixHex(effectColor, "#ffffff", 0.55);
       const dark = mixHex(effectColor, "#000000", 0.42);
@@ -2560,20 +2661,100 @@ function paragraphsHtml(
   applyClosing = false,
 ): string {
   const paras = body.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
+  const paraStyle = (i: number, closing: boolean, indent: number) =>
+    `margin:0 0 ${i === paras.length - 1 ? 0 : c.paraGap}px 0;` +
+    `text-indent:${closing ? 0 : indent}em;` +
+    (closing
+      ? `text-align:${c.closingAlign};font-style:${c.closingItalic ? "italic" : "normal"};`
+      : "") +
+    TEXT_WRAP;
+
+  // Blockquote: consecutive lines starting with "> ".
+  const quoteHtml = (lines: string[], i: number): string => {
+    const inner = lines
+      .map((line) => inlineHtml(line.replace(/^>\s?/, ""), c))
+      .join("<br>");
+    const accent = c.blockquoteColor;
+    const base =
+      `margin:0 0 ${i === paras.length - 1 ? 0 : c.paraGap}px 0;${TEXT_WRAP}`;
+    if (c.blockquoteStyle === "panel") {
+      return (
+        `<blockquote style="${base}padding:12px 16px;box-sizing:border-box;` +
+        `background:${hexToRgba(accent, 14)};border:1px solid ${hexToRgba(accent, 45)};` +
+        `border-left:4px solid ${accent};border-radius:${c.panelRadius}px;` +
+        `font-style:italic;">${inner}</blockquote>`
+      );
+    }
+    if (c.blockquoteStyle === "ledger") {
+      return (
+        `<blockquote style="${base}padding:10px 14px;box-sizing:border-box;` +
+        `border-top:1px solid ${hexToRgba(accent, 60)};` +
+        `border-bottom:3px double ${hexToRgba(accent, 60)};` +
+        `font-family:'JetBrains Mono','Courier New',monospace;` +
+        `font-size:${Math.max(12, c.bodySize - 1)}px;">${inner}</blockquote>`
+      );
+    }
+    if (c.blockquoteStyle === "plain") {
+      return `<blockquote style="${base}padding:0 0 0 18px;font-style:italic;">${inner}</blockquote>`;
+    }
+    return (
+      `<blockquote style="${base}padding:2px 0 2px 16px;` +
+      `border-left:3px solid ${accent};font-style:italic;">${inner}</blockquote>`
+    );
+  };
+
+  // Lists: "- ", "* ", "• " bullets or "1. " numbered lines.
+  const listHtml = (lines: string[], i: number, numbered: boolean): string => {
+    const marker =
+      c.listStyle === "dash" ? "—" : c.listStyle === "diamond" ? "◆" : "";
+    const items = lines
+      .map((line) => {
+        const text = line.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, "");
+        const custom = !numbered && marker
+          ? `<span style="color:${c.listMarkerColor};font-weight:700;">${marker}&nbsp;&nbsp;</span>`
+          : "";
+        return (
+          `<li style="margin:0 0 6px 0;${TEXT_WRAP}` +
+          (custom ? "list-style:none;padding-left:1.4em;text-indent:-1.4em;" : "") +
+          `">${custom}${inlineHtml(text, c)}</li>`
+        );
+      })
+      .join("");
+    const tag = numbered || c.listStyle === "number" ? "ol" : "ul";
+    const listStyle = marker && !numbered
+      ? "list-style:none;padding-left:0;"
+      : `list-style-type:${tag === "ol" ? "decimal" : "disc"};padding-left:1.5em;`;
+    return (
+      `<${tag} style="margin:0 0 ${i === paras.length - 1 ? 0 : c.paraGap}px 0;` +
+      `${listStyle}${TEXT_WRAP}">${items}</${tag}>`
+    );
+  };
+
   return paras
     .map((p, i) => {
+      const lines = p.split("\n").map((line) => line.trim()).filter(Boolean);
+      const closing =
+        applyClosing &&
+        c.closingAlign !== "none" &&
+        i >= paras.length - Math.max(1, Math.min(3, Math.round(c.closingCount)));
+      if (!closing && lines.length && lines.every((line) => line.startsWith(">"))) {
+        return quoteHtml(lines, i);
+      }
+      const bullet = /^\s*[-*•]\s+\S/;
+      const numberedLine = /^\s*\d+[.)]\s+\S/;
+      if (
+        !closing &&
+        lines.length &&
+        (lines.every((line) => bullet.test(line)) ||
+          lines.every((line) => numberedLine.test(line)))
+      ) {
+        return listHtml(lines, i, lines.every((line) => numberedLine.test(line)));
+      }
       let content = inlineHtml(p, c);
       if (dropCapHere && i === 0 && p.length > 1 && !p.startsWith("*") && !p.startsWith("[")) {
         const first = escapeHtml(p.charAt(0));
         const rest = inlineHtml(p.slice(1), c);
-        // The gap is floored at 0: a negative right margin pulled the
-        // following letters over the cap.
         const gap = Math.max(0, c.dropCapGap);
-        // A floated cap inside centered or right-aligned text strands the
-        // letter at the far left, separated from its word, so there the
-        // cap stays inline (anchored to the first line, baseline-aligned,
-        // top offset via vertical-align). Left/justified text keeps the
-        // classic float the following lines wrap around.
         const anchored = c.bodyAlign === "center" || c.bodyAlign === "right";
         const placement = anchored
           ? `display:inline-block;vertical-align:${-c.dropCapTop}px;margin:0 ${gap}px 0 0;`
@@ -2583,21 +2764,21 @@ function paragraphsHtml(
           `font-weight:${c.dropCapWeight};font-style:${c.dropCapItalic ? "italic" : "normal"};` +
           `line-height:${c.dropCapLineHeight};` +
           `color:${c.dropCapColor};">${first}</span>${rest}`;
+      } else if (c.firstParaLeadIn && i === 0 && !p.startsWith("*") && !p.startsWith("[")) {
+        // Small-caps lead-in: the first few words set apart, classic
+        // book typography. Only plain opening words qualify, so bold /
+        // link markup at the start is never split.
+        const match = /^((?:[A-Za-z0-9'’-]+[ ,]*){1,5})/.exec(p);
+        if (match && match[1]!.trim().length >= 2 && match[1]!.length < p.length) {
+          const lead = match[1]!;
+          content =
+            `<span style="font-variant:small-caps;letter-spacing:0.06em;` +
+            `font-weight:${Math.max(c.bodyWeight, 600)};">${inlineHtml(lead, c)}</span>` +
+            inlineHtml(p.slice(lead.length), c);
+        }
       }
       const indent = i === 0 ? 0 : c.firstLineIndent;
-      // Sign-off: the final paragraph(s) of a section can sit apart as a
-      // letter closing — aligned right (or centered) and italicized.
-      const closing =
-        applyClosing &&
-        c.closingAlign !== "none" &&
-        i >= paras.length - Math.max(1, Math.min(3, Math.round(c.closingCount)));
-      const closingStyle = closing
-        ? `text-align:${c.closingAlign};font-style:${c.closingItalic ? "italic" : "normal"};`
-        : "";
-      return (
-        `<p style="margin:0 0 ${i === paras.length - 1 ? 0 : c.paraGap}px 0;` +
-        `text-indent:${closing ? 0 : indent}em;${closingStyle}${TEXT_WRAP}">${content}</p>`
-      );
+      return `<p style="${paraStyle(i, closing, indent)}">${content}</p>`;
     })
     .join("");
 }
@@ -2767,6 +2948,55 @@ function readableOn(bg: string, candidates: string[]): string {
 }
 
 /**
+ * Palette harmony helper: suggest readable bold / emphasis / link colors
+ * derived from the design's own accents, measured against the panel the
+ * text actually sits on. Each suggestion is the nearest accent-derived
+ * tone that clears 4.5:1 on that panel (stepped toward black or white,
+ * whichever direction the panel needs), so applying them never trades
+ * harmony for legibility. Pure suggestion — nothing changes until the
+ * user applies it.
+ */
+export interface PaletteHarmony {
+  panelBg: string;
+  strongColor: string;
+  emColor: string;
+  linkColor: string;
+  ratios: { strong: number; em: number; link: number };
+}
+
+export function paletteHarmony(rawConfig: Config): PaletteHarmony {
+  const c = sanitizeConfig(rawConfig);
+  const panel = blockPanelBg(c);
+  const toward =
+    (contrastRatio("#ffffff", panel) ?? 0) >= (contrastRatio("#000000", panel) ?? 0)
+      ? "#ffffff"
+      : "#000000";
+  const readable = (seed: string): string => {
+    let color = seed;
+    for (let step = 0; step <= 20; step++) {
+      if ((contrastRatio(color, panel) ?? 0) >= 4.5) return color;
+      color = mixHex(seed, toward, (step + 1) / 20);
+    }
+    return toward;
+  };
+  const strongColor = readable(c.headingColor);
+  const emColor = readable(c.accent2);
+  const linkSeed = c.accent1 === c.accent2 ? c.ruleColor : c.accent1;
+  const linkColor = readable(linkSeed);
+  return {
+    panelBg: panel,
+    strongColor,
+    emColor,
+    linkColor,
+    ratios: {
+      strong: contrastRatio(strongColor, panel) ?? 0,
+      em: contrastRatio(emColor, panel) ?? 0,
+      link: contrastRatio(linkColor, panel) ?? 0,
+    },
+  };
+}
+
+/**
  * Each block root carries its own field values in a data attribute, so
  * exported HTML brought back through In / Out restores the block exactly
  * instead of flattening it into anonymous text. Janitor may strip the
@@ -2828,11 +3058,28 @@ function collapsibleHtml(block: CollapsibleBlock, c: Config, accent: string | nu
     labelChip = `background:${panel};padding:2px 8px;border-radius:3px;`;
   } else if (block.variant === "accent") {
     summaryBorder = `border:1px solid ${border};border-left:5px solid ${accentColor};`;
+  } else if (block.variant === "redacted") {
+    // Dossier drawer: near-black mono header strip, pale label; the
+    // revealed body stays on the readable panel below.
+    summaryBg = "background:#141414;";
+    summaryBorder = `border:1px solid #141414;`;
+  } else if (block.variant === "ledger") {
+    summaryBg = `background:${panel};`;
+    summaryBorder =
+      `border:1px solid ${border};border-top:3px double ${accentColor};` +
+      `border-bottom:1px solid ${accentColor};`;
   }
+  const redacted = block.variant === "redacted";
+  const ledger = block.variant === "ledger";
+  const effectiveLabelColor = redacted ? "#f2ede2" : labelColor;
+  const effectiveSideColor = redacted ? "#d8b98a" : accentColor;
+  const headerFont = redacted || ledger
+    ? "'JetBrains Mono','Courier New',monospace"
+    : c.headingFont;
   const side = block.sideLabel.trim()
     ? `<span style="margin-left:14px;min-width:0;${TEXT_WRAP}font-family:${c.bodyFont};` +
       `font-size:${sideSize}px;font-weight:700;letter-spacing:2px;text-transform:uppercase;` +
-      `color:${accentColor};${labelChip}">${escapeHtml(block.sideLabel.trim())}</span>`
+      `color:${effectiveSideColor};${labelChip}">${escapeHtml(block.sideLabel.trim())}</span>`
     : "";
   const group = block.group.trim() ? ` name="${escapeHtml(block.group.trim())}"` : "";
   const body = blockParagraphs(c, block.body, block.textSize, block.textColor);
@@ -2842,9 +3089,10 @@ function collapsibleHtml(block: CollapsibleBlock, c: Config, accent: string | nu
     `<summary style="cursor:pointer;list-style:none;display:flex;align-items:center;` +
     `justify-content:space-between;padding:12px 16px;box-sizing:border-box;` +
     `${summaryBg}${summaryBorder}border-radius:${c.panelRadius}px ${c.panelRadius}px 0 0;">` +
-    `<span style="min-width:0;${TEXT_WRAP}font-family:${c.headingFont};font-size:${labelSize}px;` +
-    `font-weight:${c.headingWeight};font-style:${c.headingItalic ? "italic" : "normal"};` +
-    `letter-spacing:${c.headingSpacing}px;color:${labelColor};${labelChip}">` +
+    `<span style="min-width:0;${TEXT_WRAP}font-family:${headerFont};font-size:${labelSize}px;` +
+    `font-weight:${c.headingWeight};font-style:${c.headingItalic && !redacted && !ledger ? "italic" : "normal"};` +
+    `letter-spacing:${redacted || ledger ? 1.5 : c.headingSpacing}px;` +
+    `${redacted || ledger ? "text-transform:uppercase;" : ""}color:${effectiveLabelColor};${labelChip}">` +
     `${escapeHtml(block.label.trim() || "Details")}</span>${side}</summary>` +
     `<div style="background:${panel};border:1px solid ${border};border-top:none;` +
     `border-radius:0 0 ${c.panelRadius}px ${c.panelRadius}px;padding:14px 16px;` +
@@ -3000,6 +3248,93 @@ function dividerBlockHtml(block: DividerBlock, c: Config, accent: string | null)
   }
 }
 
+function calloutHtml(block: CalloutBlock, c: Config, accent: string | null, sectionIndex = 0): string {
+  const accentColor = blockAccent(c, accent, block.accentColor);
+  const panel = block.panelColor ?? blockPanelBg(c, sectionIndex);
+  const size = block.textSize ?? c.bodySize;
+  const metaSize = Math.max(12, size - 3);
+  const attribution = [block.speaker.trim(), block.date.trim()].filter(Boolean);
+  const body = blockParagraphs(c, block.body, block.textSize, block.textColor);
+  const meta = attribution.length
+    ? `<div style="${TEXT_WRAP}font-family:${block.kind === "ledger" ? "'JetBrains Mono','Courier New',monospace" : c.bodyFont};` +
+      `font-size:${metaSize}px;font-weight:700;letter-spacing:1.5px;` +
+      `text-transform:uppercase;color:${accentColor};line-height:1.5;` +
+      `margin:${block.kind === "quote" ? "10px 0 0 0" : "0 0 8px 0"};` +
+      `text-align:${block.kind === "quote" ? "right" : "left"};">` +
+      `${escapeHtml(attribution.join(" · "))}</div>`
+    : "";
+  if (block.kind === "quote") {
+    // Pull-quote: hanging indent, accent bars both sides, attribution
+    // tucked under the quote at the right.
+    return (
+      `<div${blockDataAttr(block)} style="margin:18px 0;padding:4px 18px;box-sizing:border-box;` +
+      `border-left:3px solid ${accentColor};border-right:3px solid ${accentColor};` +
+      `text-align:center;font-style:italic;">${body}${meta}</div>`
+    );
+  }
+  if (block.kind === "ledger") {
+    return (
+      `<div${blockDataAttr(block)} style="margin:16px 0;background:${panel};` +
+      `border:1px solid ${blockBorder(c, accent)};border-left:5px solid ${accentColor};` +
+      `border-radius:${c.panelRadius}px;padding:14px 16px;box-sizing:border-box;">` +
+      `${meta}${body}</div>`
+    );
+  }
+  // Margin note: quiet tint, left rule, slightly smaller type.
+  const noteConfig: Config = { ...c, bodySize: Math.max(12, size - 1) };
+  const noteBody = blockParagraphs(
+    noteConfig,
+    block.body,
+    block.textSize !== null ? Math.max(12, block.textSize - 1) : null,
+    block.textColor,
+  );
+  return (
+    `<div${blockDataAttr(block)} style="margin:14px 0 14px 12px;padding:8px 0 8px 14px;` +
+    `box-sizing:border-box;border-left:2px solid ${hexToRgba(accentColor, 70)};` +
+    `background:${hexToRgba(panel, 55)};">${meta}${noteBody}</div>`
+  );
+}
+
+function metaStripHtml(block: MetaStripBlock, c: Config, accent: string | null): string {
+  const accentColor = blockAccent(c, accent, block.accentColor);
+  const size = block.textSize ?? Math.max(12, c.bodySize - 3);
+  const items = block.items.filter((item) => item.label.trim() || item.value.trim());
+  const rendered = (items.length ? items : [{ id: "empty", label: "Label", value: "Value" }])
+    .map(
+      (item) =>
+        `<span style="display:inline-block;max-width:100%;box-sizing:border-box;${TEXT_WRAP}` +
+        `margin:0 18px 6px 0;font-family:${c.bodyFont};font-size:${size}px;line-height:1.5;` +
+        `color:${block.textColor ?? c.bodyColor};">` +
+        (item.label.trim()
+          ? `<span style="font-weight:700;letter-spacing:1.5px;text-transform:uppercase;` +
+            `color:${accentColor};">${escapeHtml(item.label.trim())}</span>` +
+            (item.value.trim() ? `&nbsp;&nbsp;` : "")
+          : "") +
+        `${escapeHtml(item.value.trim())}</span>`,
+    )
+    .join("");
+  const justify =
+    block.align === "between"
+      ? "space-between"
+      : block.align === "center"
+        ? "center"
+        : "flex-start";
+  const ruleTop =
+    block.rule === "top" || block.rule === "both"
+      ? `border-top:1px solid ${hexToRgba(accentColor, 65)};padding-top:10px;`
+      : "";
+  const ruleBottom =
+    block.rule === "bottom" || block.rule === "both"
+      ? `border-bottom:1px solid ${hexToRgba(accentColor, 65)};padding-bottom:4px;`
+      : "";
+  // Flex + wrap + item margins — never gap (Janitor disables it).
+  return (
+    `<div${blockDataAttr(block)} style="margin:14px 0;${ruleTop}${ruleBottom}">` +
+    `<div style="display:flex;flex-wrap:wrap;justify-content:${justify};align-items:baseline;">` +
+    `${rendered}</div></div>`
+  );
+}
+
 function warningHtml(block: WarningBlock, c: Config, accent: string | null, sectionIndex = 0): string {
   const accentColor = blockAccent(c, accent, block.accentColor);
   const panel = block.panelColor ?? blockPanelBg(c, sectionIndex);
@@ -3086,6 +3421,64 @@ function imageHtml(block: ImageBlock, c: Config, accent: string | null, tiltFlip
   const imgTag = (image: ImageItem, style: string) =>
     `<img src="${escapeHtml(image.url.trim())}" alt="${escapeHtml(image.alt.trim())}" ` +
     `style="${style}">`;
+  const accentColor = accent ?? c.ruleColor;
+  // Corner pill, in flow above the image (absolute positioning is
+  // Janitor-disabled, so the badge sits in its own right-aligned row
+  // and pulls the image up under it with a negative margin).
+  const badge = block.badge.trim()
+    ? `<div style="text-align:right;margin:0 0 -14px 0;line-height:1;">` +
+      `<span style="display:inline-block;max-width:100%;box-sizing:border-box;${TEXT_WRAP}` +
+      `margin-right:10px;padding:4px 10px;border-radius:999px;background:${accentColor};` +
+      `color:${readableOn(accentColor, [c.bgColor1, "#ffffff", "#000000"])};` +
+      `font-family:${c.bodyFont};font-size:${Math.max(11, c.bodySize - 4)}px;font-weight:700;` +
+      `letter-spacing:2px;text-transform:uppercase;line-height:1.4;">` +
+      `${escapeHtml(block.badge.trim())}</span></div>`
+    : "";
+  // Bottom-edge fade: a gradient strip pulled up over the image's lower
+  // edge with a negative margin (no absolute positioning, no mask).
+  const edgeFade = (toColor: string) =>
+    block.edgeFade
+      ? `<div style="height:52px;margin:-52px 0 0 0;line-height:0;font-size:0;` +
+        `background:linear-gradient(180deg,transparent,${toColor});` +
+        `border-radius:0 0 ${block.radius}px ${block.radius}px;">&nbsp;</div>`
+      : "";
+
+  if (block.layout === "duo" || block.layout === "triptych") {
+    const count = block.layout === "duo" ? 2 : 3;
+    const slots = Array.from({ length: count }, (_, i) =>
+      block.images[i] ?? { id: `image-${i + 1}`, url: "", alt: "" },
+    );
+    const basis = block.layout === "duo" ? 46 : 30;
+    const minWidth = block.layout === "duo" ? 150 : 128;
+    const height = Math.round(block.height * 0.85);
+    const cells = slots
+      .map((image) => {
+        const cellInner = IMAGE_URL_PATTERN.test(image.url.trim())
+          ? imgTag(
+              image,
+              `display:block;width:100%;height:${height}px;object-fit:cover;` +
+                `box-sizing:border-box;border-radius:${block.radius}px;${border}` +
+                `${imageFilterCss(block.filter)}`,
+            )
+          : placeholder(
+              image.alt.trim() || "Add an image URL in the editor.",
+              height,
+            );
+        // Percentage flex-basis with a px floor: side by side on
+        // desktop, wrapping to a clean stack on 360-420px phones.
+        // Item margins, never gap.
+        return (
+          `<div style="flex:1 1 ${basis}%;min-width:${minWidth}px;max-width:100%;` +
+          `box-sizing:border-box;margin:0 5px 10px 5px;">${cellInner}</div>`
+        );
+      })
+      .join("");
+    return (
+      `<div${blockDataAttr(block)} style="width:${block.width}%;margin:16px auto;">` +
+      `${badge}<div style="display:flex;flex-wrap:wrap;margin:0 -5px;">${cells}</div>` +
+      `${caption(block.captionColor ?? c.captionColor)}</div>`
+    );
+  }
 
   if (block.layout === "strip") {
     const usable = block.images.filter((image) => IMAGE_URL_PATTERN.test(image.url.trim()));
@@ -3110,7 +3503,7 @@ function imageHtml(block: ImageBlock, c: Config, accent: string | null, tiltFlip
       : "";
     return (
       `<div${blockDataAttr(block)} style="width:${block.width}%;margin:16px auto;">` +
-      `${strip}${hint}${caption(block.captionColor ?? c.captionColor)}</div>`
+      `${badge}${strip}${hint}${caption(block.captionColor ?? c.captionColor)}</div>`
     );
   }
 
@@ -3155,7 +3548,7 @@ function imageHtml(block: ImageBlock, c: Config, accent: string | null, tiltFlip
       `<div${blockDataAttr(block)} style="width:${block.width}%;margin:20px auto;` +
       `background:${mat};padding:12px 12px ${chin}px 12px;box-sizing:border-box;` +
       `${curl}box-shadow:0 10px 28px rgba(0,0,0,0.35);` +
-      `transform:rotate(${tilt}deg);">${pin}${tape}${inner}` +
+      `transform:rotate(${tilt}deg);">${pin}${tape}${badge}${inner}${edgeFade(mat)}` +
       `${caption(
         block.captionColor ?? polaroidCaptionInk(variant),
         variant === "evidence" ? "'JetBrains Mono','Courier New',monospace" : c.captionFont,
@@ -3176,7 +3569,8 @@ function imageHtml(block: ImageBlock, c: Config, accent: string | null, tiltFlip
       );
   return (
     `<div${blockDataAttr(block)} style="width:${block.width}%;margin:16px auto;">` +
-    `${inner}${caption(block.captionColor ?? c.captionColor)}</div>`
+    `${badge}${inner}${edgeFade(blockSectionBg(c, sectionIndex))}` +
+    `${caption(block.captionColor ?? c.captionColor)}</div>`
   );
 }
 
@@ -3226,6 +3620,10 @@ function blockHtml(block: Block, c: Config, accent: string | null, tiltFlip = fa
       return dividerBlockHtml(block, c, accent);
     case "warning":
       return warningHtml(block, c, accent, sectionIndex);
+    case "callout":
+      return calloutHtml(block, c, accent, sectionIndex);
+    case "metaStrip":
+      return metaStripHtml(block, c, accent);
     case "image":
       return imageHtml(block, c, accent, tiltFlip, sectionIndex);
     case "waxSeal":
@@ -3257,12 +3655,29 @@ export function blockToPlaintext(block: Block): string {
         );
       return [head, block.body.trim(), ...tiers].filter(Boolean).join("\n");
     }
+    case "callout": {
+      const head = [block.speaker.trim(), block.date.trim()].filter(Boolean).join(" · ");
+      return [head, block.body.trim()].filter(Boolean).join("\n");
+    }
+    case "metaStrip":
+      return block.items
+        .filter((item) => item.label.trim() || item.value.trim())
+        .map((item) => [item.label.trim(), item.value.trim()].filter(Boolean).join(": "))
+        .join(" · ");
     case "image": {
-      const images = block.layout === "strip" ? block.images : block.images.slice(0, 1);
+      const images =
+        block.layout === "strip"
+          ? block.images
+          : block.layout === "duo"
+            ? block.images.slice(0, 2)
+            : block.layout === "triptych"
+              ? block.images.slice(0, 3)
+              : block.images.slice(0, 1);
       const lines = images.map((image) => {
         const label = image.alt.trim() || "Image";
         return image.url.trim() ? `[${label}](${image.url.trim()})` : `[Image slot: ${label}]`;
       });
+      if (block.badge.trim()) lines.unshift(`[${block.badge.trim()}]`);
       if (block.caption.trim()) lines.push(block.caption.trim());
       return lines.join("\n");
     }
@@ -3526,13 +3941,14 @@ export function singleBlockWarnings(
 
   switch (block.type) {
     case "collapsible": {
-      const blockPanel = block.panelColor ?? panel;
+      const blockPanel =
+        block.variant === "redacted" ? "#141414" : (block.panelColor ?? panel);
       const bodySize = block.textSize ?? c.bodySize;
       const labelSize =
         block.textSize !== null ? block.textSize + 1 : Math.min(c.headingSize, 20);
       tinyWarning(warnings, "Collapsible body text", bodySize);
       tinyWarning(warnings, "Collapsible label", labelSize);
-      contrastWarning(warnings, "Collapsible label", block.labelColor ?? c.headingColor, blockPanel, labelSize, c.headingWeight);
+      contrastWarning(warnings, "Collapsible label", block.variant === "redacted" ? "#f2ede2" : (block.labelColor ?? c.headingColor), blockPanel, labelSize, c.headingWeight);
       contrastWarning(warnings, "Collapsible body text", block.textColor ?? c.bodyColor, blockPanel, bodySize, c.bodyWeight);
       contrastWarning(
         warnings,
@@ -3611,6 +4027,44 @@ export function singleBlockWarnings(
       }
       break;
     }
+    case "callout": {
+      const blockPanel = block.panelColor ?? panel;
+      const bodySize = block.textSize ?? c.bodySize;
+      tinyWarning(warnings, "Callout text", bodySize);
+      contrastWarning(
+        warnings,
+        "Callout text",
+        block.textColor ?? c.bodyColor,
+        block.kind === "quote" ? sectionBg : blockPanel,
+        bodySize,
+        c.bodyWeight,
+      );
+      if (block.speaker.trim() || block.date.trim()) {
+        contrastWarning(
+          warnings,
+          "Callout speaker/date",
+          blockAccent(c, sectionAccent, block.accentColor),
+          block.kind === "quote" ? sectionBg : blockPanel,
+          Math.max(12, bodySize - 3),
+          700,
+        );
+      }
+      break;
+    }
+    case "metaStrip": {
+      const size = block.textSize ?? Math.max(12, c.bodySize - 3);
+      tinyWarning(warnings, "Metadata strip text", size);
+      contrastWarning(warnings, "Metadata strip values", block.textColor ?? c.bodyColor, sectionBg, size, c.bodyWeight);
+      contrastWarning(
+        warnings,
+        "Metadata strip labels",
+        blockAccent(c, sectionAccent, block.accentColor),
+        sectionBg,
+        size,
+        700,
+      );
+      break;
+    }
     case "image": {
       const captionSize = block.captionSize ?? c.captionSize;
       if (block.caption.trim()) {
@@ -3629,7 +4083,14 @@ export function singleBlockWarnings(
           c.captionWeight,
         );
       }
-      const shown = block.layout === "strip" ? block.images : block.images.slice(0, 1);
+      const shown =
+        block.layout === "strip"
+          ? block.images
+          : block.layout === "duo"
+            ? block.images.slice(0, 2)
+            : block.layout === "triptych"
+              ? block.images.slice(0, 3)
+              : block.images.slice(0, 1);
       shown.forEach((image, i) => {
         const where = block.layout === "strip" ? `Image ${i + 1}` : "Image";
         if (!image.url.trim()) {
@@ -4647,7 +5108,7 @@ const COLOR_FIELDS = [
   "borderColor", "outlineColor", "shadowColor", "bgColor1", "bgColor2",
   "bgColor3", "textureColor", "titleColor", "subtitleColor", "headingColor",
   "ruleColor", "ornamentColor", "headingShadowColor", "bodyColor",
-  "strongColor", "emColor", "linkColor", "dropCapColor", "panelBgColor", "panelPaperColor",
+  "strongColor", "emColor", "linkColor", "blockquoteColor", "listMarkerColor", "dropCapColor", "panelBgColor", "panelPaperColor",
   "panelBorderColor", "accent1", "accent2", "accent3", "accent4",
   "dividerColor", "captionColor", "footerColor", "titleEffectColor",
   "headingEffectColor", "panelTapeColor",
@@ -4673,8 +5134,10 @@ const ENUM_FIELDS: Record<string, string[]> = {
   panelShape: ["rounded", "clipped", "torn", "arch", "double", "none"],
   panelTexture: ["none", "dossier", "paper", "scrapbook", "scanlines", "glass", "hard-shadow", "pinstripe", "rocker", "double-frame", "haunted", "headstone", "vignette", "gilt-frame", "stained-glass", "ruled", "recipe-card", "grid", "grille", "hazard", "neon", "window", "crt", "ticket", "marquee", "frost", "chalk", "poster", "noir", "book-page", "label", "polaroid", "evidence", "zine", "seance", "brass-plate"],
   chipShape: ["square", "rounded", "pill", "patch", "neon"],
-  titleEffect: ["none", "engraved", "neon", "foil", "chromatic", "pixel", "sticker"],
-  headingEffect: ["none", "engraved", "neon", "foil", "chromatic", "pixel", "sticker"],
+  titleEffect: ["none", "engraved", "neon", "foil", "chromatic", "pixel", "sticker", "embossed", "underline-fade", "double-shadow"],
+  headingEffect: ["none", "engraved", "neon", "foil", "chromatic", "pixel", "sticker", "embossed", "underline-fade", "double-shadow"],
+  blockquoteStyle: ["bar", "panel", "ledger", "plain"],
+  listStyle: ["disc", "dash", "diamond", "number"],
   bannerFilter: ["none", "muted", "mono", "sepia", "contrast"],
   closingAlign: ["none", "right", "center"],
   panelBorderStyle: ["solid", "double", "dashed", "dotted", "groove", "ridge", "inset", "outset"],
@@ -4829,8 +5292,8 @@ export function sanitizeBlock(input: unknown, index = 0): Block | null {
   const type = raw.type;
   if (
     type !== "collapsible" && type !== "chipRow" && type !== "sectionHeader" &&
-    type !== "divider" && type !== "warning" && type !== "image" &&
-    type !== "waxSeal"
+    type !== "divider" && type !== "warning" && type !== "callout" &&
+    type !== "metaStrip" && type !== "image" && type !== "waxSeal"
   ) {
     return null;
   }
@@ -4871,7 +5334,7 @@ export function sanitizeBlock(input: unknown, index = 0): Block | null {
         label: str(raw.label, 200, d.label),
         sideLabel: str(raw.sideLabel, 40, d.sideLabel),
         body: str(raw.body, 20000, d.body),
-        variant: oneOf(raw.variant, ["plain", "hazard", "accent"] as const, d.variant),
+        variant: oneOf(raw.variant, ["plain", "hazard", "accent", "redacted", "ledger"] as const, d.variant),
         startOpen: bool(raw.startOpen, d.startOpen),
         group: str(raw.group, 80, d.group),
         accentColor: colorOrNull(raw.accentColor),
@@ -4961,6 +5424,40 @@ export function sanitizeBlock(input: unknown, index = 0): Block | null {
         textSize: sizeOrNull(raw.textSize),
       };
     }
+    case "callout": {
+      const d = base as CalloutBlock;
+      return {
+        ...common, type,
+        kind: oneOf(raw.kind, ["margin", "quote", "ledger"] as const, d.kind),
+        speaker: str(raw.speaker, 120, d.speaker),
+        date: str(raw.date, 80, d.date),
+        body: str(raw.body, 20000, d.body),
+        accentColor: colorOrNull(raw.accentColor),
+        panelColor: colorOrNull(raw.panelColor),
+        textColor: colorOrNull(raw.textColor),
+        textSize: sizeOrNull(raw.textSize),
+      };
+    }
+    case "metaStrip": {
+      const d = base as MetaStripBlock;
+      const rawItems = Array.isArray(raw.items) ? raw.items.slice(0, 12) : d.items;
+      return {
+        ...common, type,
+        items: rawItems.map((item, i) => {
+          const it = (item ?? {}) as Record<string, unknown>;
+          return {
+            id: idOf(it.id, `meta-${i + 1}`),
+            label: str(it.label, 60, ""),
+            value: str(it.value, 160, ""),
+          };
+        }),
+        align: oneOf(raw.align, ["left", "center", "between"] as const, d.align),
+        rule: oneOf(raw.rule, ["none", "top", "bottom", "both"] as const, d.rule),
+        accentColor: colorOrNull(raw.accentColor),
+        textColor: colorOrNull(raw.textColor),
+        textSize: sizeOrNull(raw.textSize),
+      };
+    }
     case "image": {
       const d = base as ImageBlock;
       // Accept a singular url/alt shape too, so a hand-written bundle with
@@ -4984,7 +5481,7 @@ export function sanitizeBlock(input: unknown, index = 0): Block | null {
         caption: str(raw.caption, 500, d.caption),
         layout: oneOf(
           raw.layout,
-          ["banner", "polaroid", "portrait", "strip"] as const,
+          ["banner", "polaroid", "portrait", "strip", "duo", "triptych"] as const,
           d.layout,
         ),
         width: num(raw.width, 20, 100, d.width),
@@ -5010,6 +5507,8 @@ export function sanitizeBlock(input: unknown, index = 0): Block | null {
         ),
         captionColor: colorOrNull(raw.captionColor),
         captionSize: sizeOrNull(raw.captionSize),
+        badge: str(raw.badge, 40, d.badge),
+        edgeFade: bool(raw.edgeFade, d.edgeFade),
       };
     }
     case "waxSeal": {

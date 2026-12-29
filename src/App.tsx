@@ -42,6 +42,7 @@ import {
   matterSlot,
   moveBlockOrder,
   orderBlocks,
+  paletteHarmony,
   prettifyHtml,
   sanitizeConfig,
   sanitizeSections,
@@ -681,6 +682,86 @@ function CardTextArea({
   );
 }
 
+/** Greeting editor: character + rough token count, optional chat-bubble
+ *  preview with {{char}}/{{user}} macros filled in. */
+function GreetingField({
+  label,
+  value,
+  rows = 5,
+  placeholder,
+  charName,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  rows?: number;
+  placeholder?: string;
+  charName: string;
+  onChange: (v: string) => void;
+}) {
+  const [preview, setPreview] = useState(false);
+  const tokens = Math.ceil(value.length / 4);
+  const filled = value
+    .replace(/\{\{char\}\}/gi, charName.trim() || "Character")
+    .replace(/\{\{user\}\}/gi, "User");
+  const renderInline = (text: string, keyPrefix: string): ReactNode[] =>
+    text.split(/(\*\*[^*]+\*\*|\*[^*]+\*)/g).map((part, i) => {
+      if (part.startsWith("**") && part.endsWith("**"))
+        return <strong key={`${keyPrefix}-${i}`}>{part.slice(2, -2)}</strong>;
+      if (part.startsWith("*") && part.endsWith("*") && part.length > 2)
+        return <em key={`${keyPrefix}-${i}`}>{part.slice(1, -1)}</em>;
+      return <Fragment key={`${keyPrefix}-${i}`}>{part}</Fragment>;
+    });
+  return (
+    <div className="flex flex-col gap-1">
+      <CardTextArea
+        label={label}
+        value={value}
+        rows={rows}
+        placeholder={placeholder}
+        onChange={onChange}
+      />
+      <div className="flex flex-wrap items-center gap-2 text-[13px] text-[var(--dim)]">
+        <span>
+          {value.length.toLocaleString()} characters · ~{tokens.toLocaleString()}{" "}
+          tokens (rough, length ÷ 4)
+        </span>
+        <button
+          type="button"
+          aria-label={`${preview ? "Hide" : "Preview"} ${label} as chat bubble`}
+          aria-pressed={preview}
+          className="rounded-md border border-[var(--border)] px-2 py-0.5 text-xs text-[var(--text)]"
+          onClick={() => setPreview((v) => !v)}
+        >
+          {preview ? "Hide chat bubble" : "Preview as chat bubble"}
+        </button>
+      </div>
+      {preview && (
+        <div className="flex flex-col gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface2)] p-3">
+          <p className="text-xs font-semibold uppercase tracking-wide text-[var(--dim)]">
+            {charName.trim() || "Character"}
+          </p>
+          <div className="max-w-[92%] self-start rounded-2xl rounded-bl-md border border-[var(--border-strong)] bg-[var(--surface)] px-3.5 py-2.5 text-sm leading-relaxed text-[var(--text)]">
+            {filled.trim()
+              ? filled
+                  .split(/\n\s*\n/)
+                  .map((para, i) => (
+                    <p key={i} className={i ? "mt-2 whitespace-pre-wrap break-words" : "whitespace-pre-wrap break-words"}>
+                      {renderInline(para, `p${i}`)}
+                    </p>
+                  ))
+              : "Nothing yet — the bubble fills as you type."}
+          </div>
+          <p className="text-xs text-[var(--dim)]">
+            Macros shown filled: {"{{char}}"} → {charName.trim() || "Character"},{" "}
+            {"{{user}}"} → User. The card keeps the literal macros.
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
 const ALIGN = [
   { label: "Left", value: "left" },
   { label: "Center", value: "center" },
@@ -714,6 +795,21 @@ const TEXT_EFFECTS = [
   { label: "Chromatic split (static)", value: "chromatic" },
   { label: "Pixel (hard offset shadow)", value: "pixel" },
   { label: "Sticker (halo outline)", value: "sticker" },
+  { label: "Embossed (raised rim)", value: "embossed" },
+  { label: "Underline fade (gradient rule)", value: "underline-fade" },
+  { label: "Double shadow (soft depth)", value: "double-shadow" },
+];
+const BLOCKQUOTE_STYLES = [
+  { label: "Accent bar", value: "bar" },
+  { label: "Tinted panel", value: "panel" },
+  { label: "Ledger (ruled, mono)", value: "ledger" },
+  { label: "Plain indent", value: "plain" },
+];
+const LIST_STYLES = [
+  { label: "Bullets (disc)", value: "disc" },
+  { label: "Dashes", value: "dash" },
+  { label: "Diamonds", value: "diamond" },
+  { label: "Numbered", value: "number" },
 ];
 const PANEL_SHAPES = [
   { label: "Rounded", value: "rounded" },
@@ -1066,6 +1162,16 @@ function SectionStyleEditor({
           )}
           {slider("paraGap", "Paragraph spacing", { min: 0, max: 64, step: 1, unit: "px" })}
           {slider("firstLineIndent", "First-line indent", { min: -2, max: 4, step: 0.25, unit: "em" })}
+          {toggle("firstParaLeadIn", "Small-caps lead-in (first paragraph)")}
+          {select("blockquoteStyle", "Blockquote style (> lines)", BLOCKQUOTE_STYLES)}
+          {color("blockquoteColor", "Blockquote accent color")}
+          {select("listStyle", "List marker style (- or 1. lines)", LIST_STYLES)}
+          {color("listMarkerColor", "List marker color")}
+          <Note>
+            Start lines with &gt; for a blockquote, - for bullets, or 1. for a
+            numbered list. The lead-in sets the first paragraph's opening
+            words in small caps (skipped when a drop cap is on).
+          </Note>
         </Group>
 
         <Group title="Emphasis & links">
@@ -1079,6 +1185,35 @@ function SectionStyleEditor({
           {slider("linkWeight", "Link weight", WEIGHT_RANGE)}
           {toggle("linkItalic", "Italic links")}
           {toggle("linkUnderline", "Underline links")}
+          {(() => {
+            const harmony = paletteHarmony(eff);
+            return (
+              <div className="flex flex-col gap-2 rounded-md border border-[var(--border)] p-2">
+                <p className="text-sm font-medium text-[var(--text)]">
+                  Palette harmony helper
+                </p>
+                <p className="text-[13px] leading-relaxed text-[var(--dim)]">
+                  Readable bold / emphasis / link colors derived from this
+                  section's accents on its panel ({harmony.panelBg}): bold{" "}
+                  {harmony.strongColor} ({harmony.ratios.strong.toFixed(1)}:1),
+                  emphasis {harmony.emColor} ({harmony.ratios.em.toFixed(1)}:1),
+                  link {harmony.linkColor} ({harmony.ratios.link.toFixed(1)}:1).
+                </p>
+                <button
+                  type="button"
+                  aria-label={`${prefix} apply palette harmony colors`}
+                  className="self-start rounded-md border border-[var(--border)] bg-[var(--surface2)] px-3 py-1.5 text-sm text-[var(--text)]"
+                  onClick={() => {
+                    update("strongColor", harmony.strongColor);
+                    update("emColor", harmony.emColor);
+                    update("linkColor", harmony.linkColor);
+                  }}
+                >
+                  Apply harmony colors to this section
+                </button>
+              </div>
+            );
+          })()}
         </Group>
 
         <Group title="Drop cap">
@@ -1419,7 +1554,11 @@ function blockPieceLabel(block: Block): string {
               ? block.chips.map((chip) => chip.text).filter(Boolean).join(", ")
               : block.type === "divider"
                 ? block.ornament
-                : block.glyph;
+                : block.type === "callout"
+                  ? block.speaker || block.body
+                  : block.type === "metaStrip"
+                    ? block.items.map((item) => item.label).filter(Boolean).join(", ")
+                    : block.glyph;
   const trimmed = text.trim();
   return trimmed
     ? `${BLOCK_LABELS[block.type]} — ${trimmed.slice(0, 60)}`
@@ -4162,6 +4301,18 @@ export function App() {
       const { fields, description } = cardJsonToFields(extracted.parsed);
       const { html: descriptionHtml } = splitDescription(description);
       let recoveredNote = "";
+      if (
+        descriptionHtml.includes("<") &&
+        !descriptionHtml.includes("data-jce-block") &&
+        !descriptionHtml.includes("data-jce-panel")
+      ) {
+        recoveredNote +=
+          " Heads up: this card's description has HTML but no editor" +
+          " recovery data (data-jce-block / data-jce-panel) — it was" +
+          " hand-edited outside the editor or round-tripped through" +
+          " Janitor, so blocks and panels fall back to best-effort" +
+          " recovery below and may come back as plain sections.";
+      }
       if (descriptionHtml.includes("<")) {
         const result = parseInlineHtml(descriptionHtml);
         setConfig((c) => ({
@@ -4295,13 +4446,44 @@ export function App() {
   if (!card.firstMessage.trim())
     cardWarnings.push("First message is empty — the opening message starts every chat.");
   const disabled = disabledMarkupIn(cardDescription);
-  if (disabled.length)
+  if (disabled.length) {
+    // Locate each hit: re-render fragments (empty frame, each section,
+    // each block alone) and see which fragment introduces the label, so
+    // the warning can point at "Section 2, Warning card" instead of a
+    // bare property list.
+    const baseline = new Set(
+      disabledMarkupIn(generateHtml(config, [{ heading: "", body: "" }])),
+    );
+    const located = disabled.map((label) => {
+      if (baseline.has(label)) return `${label} (global frame/style)`;
+      const places: string[] = [];
+      sections.forEach((section, sectionIdx) => {
+        (section.blocks ?? []).forEach((block) => {
+          const fragment = generateHtml(config, [
+            { heading: "", body: "", style: section.style, blocks: [block] },
+          ]);
+          if (disabledMarkupIn(fragment).includes(label))
+            places.push(
+              `Section ${sectionIdx + 1}, ${BLOCK_LABELS[block.type]}`,
+            );
+        });
+        if (!places.length) {
+          const fragment = generateHtml(config, [section]);
+          if (disabledMarkupIn(fragment).includes(label))
+            places.push(`Section ${sectionIdx + 1}`);
+        }
+      });
+      return places.length
+        ? `${label} (${[...new Set(places)].join("; ")})`
+        : label;
+    });
     cardWarnings.push(
-      `The description contains Janitor-disabled markup (${disabled.join(", ")}). Janitor may strip or break those parts.` +
+      `The description contains Janitor-disabled markup: ${located.join(", ")}. Janitor may strip or break those parts.` +
         (disabled.includes("gap")
           ? " For spacing, use margins on the items themselves (space after each, none after the last) instead of gap."
           : ""),
     );
+  }
   if (cardDescription.length > 30000)
     cardWarnings.push(
       `The description is ${cardDescription.length.toLocaleString()} characters. Very long bios can hit Janitor's description limits.`,
@@ -4715,8 +4897,8 @@ export function App() {
         <SelectField label="Title effect" value={config.titleEffect} options={TEXT_EFFECTS} onChange={(v) => set("titleEffect", v)} />
         <ColorField label="Title effect color" value={config.titleEffectColor} onChange={(v) => set("titleEffectColor", v)} />
         <Note>
-          Engraved, neon glow, foil gradient, a still chromatic split,
-          pixel offset, or a sticker halo — all static, because inline
+          Engraved, embossed, underline fade, double shadow, neon glow,
+          foil gradient, a still chromatic split, pixel offset, or a sticker halo — all static, because inline
           styles can't hover or animate. Neon also works as a panel
           surface and a chip shape (Section panels &amp; accents).
         </Note>
@@ -4789,6 +4971,18 @@ export function App() {
         />
         <Slider label="Paragraph spacing" value={config.paraGap} min={0} max={64} unit="px" onChange={(v) => set("paraGap", v)} />
         <Slider label="First-line indent" value={config.firstLineIndent} min={-2} max={4} step={0.25} unit="em" onChange={(v) => set("firstLineIndent", v)} />
+        <Toggle label="Small-caps lead-in (first paragraph)" value={config.firstParaLeadIn} onChange={(v) => set("firstParaLeadIn", v)} />
+        <SelectField label="Blockquote style (> lines)" value={config.blockquoteStyle} options={BLOCKQUOTE_STYLES} onChange={(v) => set("blockquoteStyle", v)} />
+        <ColorField label="Blockquote accent color" value={config.blockquoteColor} onChange={(v) => set("blockquoteColor", v)} />
+        <SelectField label="List marker style (- or 1. lines)" value={config.listStyle} options={LIST_STYLES} onChange={(v) => set("listStyle", v)} />
+        <ColorField label="List marker color" value={config.listMarkerColor} onChange={(v) => set("listMarkerColor", v)} />
+        <Note>
+          Start lines with &gt; for a blockquote, - for bullets, or 1. for a
+          numbered list — in section bodies and block text alike. The
+          lead-in sets each section's opening words in small caps (skipped
+          where a drop cap is on). Sections can override all of this in
+          Content.
+        </Note>
       </Group>
 
       <Group title="Emphasis & drop caps" hint="**bold** and *italic* in Content">
@@ -4802,6 +4996,48 @@ export function App() {
         <Slider label="Link weight" value={config.linkWeight} {...WEIGHT_RANGE} onChange={(v) => set("linkWeight", v)} />
         <Toggle label="Italic links" value={config.linkItalic} onChange={(v) => set("linkItalic", v)} />
         <Toggle label="Underline links" value={config.linkUnderline} onChange={(v) => set("linkUnderline", v)} />
+        {(() => {
+          const harmony = paletteHarmony(config);
+          const swatch = (label: string, color: string, ratio: number) => (
+            <span className="flex items-center gap-1.5 text-[13px] text-[var(--dim)]">
+              <span
+                aria-hidden="true"
+                className="h-3.5 w-3.5 rounded-full border border-[var(--border-strong)]"
+                style={{ background: color }}
+              />
+              {label} {color} ({ratio.toFixed(1)}:1)
+            </span>
+          );
+          return (
+            <div className="flex flex-col gap-2 rounded-md border border-[var(--border)] p-2">
+              <p className="text-sm font-medium text-[var(--text)]">
+                Palette harmony helper
+              </p>
+              <p className="text-[13px] leading-relaxed text-[var(--dim)]">
+                Suggested from your accents, each readable (4.5:1+) on the
+                section panel {harmony.panelBg}. Nothing changes until you
+                apply.
+              </p>
+              <div className="flex flex-wrap gap-x-4 gap-y-1">
+                {swatch("Bold", harmony.strongColor, harmony.ratios.strong)}
+                {swatch("Emphasis", harmony.emColor, harmony.ratios.em)}
+                {swatch("Link", harmony.linkColor, harmony.ratios.link)}
+              </div>
+              <button
+                type="button"
+                aria-label="Apply palette harmony colors"
+                className="self-start rounded-md border border-[var(--border)] bg-[var(--surface2)] px-3 py-1.5 text-sm text-[var(--text)]"
+                onClick={() => {
+                  set("strongColor", harmony.strongColor);
+                  set("emColor", harmony.emColor);
+                  set("linkColor", harmony.linkColor);
+                }}
+              >
+                Apply harmony colors
+              </button>
+            </div>
+          );
+        })()}
         <p className="border-t border-[var(--border)] pt-3 text-sm font-semibold text-[var(--text)]">Drop cap</p>
         <SelectField
           label="Drop cap"
@@ -5169,6 +5405,8 @@ export function App() {
     "sectionHeader",
     "divider",
     "warning",
+    "callout",
+    "metaStrip",
     "image",
     "waxSeal",
   ];
@@ -5948,7 +6186,8 @@ export function App() {
         and [label](https://…) links convert, everything else is escaped.
         Paste a whole draft in from In / Out. Inside each section:
         “Blocks in this section” (collapsibles, chip rows, headers,
-        dividers, warning cards, image slots, wax seals) and its own
+        dividers, warning cards, callouts, metadata strips, image slots,
+        wax seals) and its own
         style overrides, both inheriting Style until changed. Below
         your sections: Section presets (reuse one section's setup) and
         Export order (arrange what loads in, + Add here to insert).
@@ -5972,6 +6211,36 @@ export function App() {
           The footer line closes the description, below the last section.
           Its font, color, divider, and spacing are in Style → Footer.
         </Note>
+      </Group>
+      <Group
+        title="Section style uniformity"
+        hint="global style vs per-section overrides"
+      >
+        <p className="text-sm leading-relaxed text-[var(--dim)]">
+          {sections.some((section) => section.style && Object.keys(section.style).length)
+            ? `${sections.filter((section) => section.style && Object.keys(section.style).length).length} of ${sections.length} sections carry style overrides. Applying the global style clears every override so all sections follow Style exactly — one Undo step brings them back.`
+            : "No section carries style overrides, so every section already follows the global Style exactly."}
+        </p>
+        <button
+          type="button"
+          aria-label="Apply global style to all sections"
+          className="self-start rounded-md border border-[var(--border)] bg-[var(--surface2)] px-3 py-1.5 text-sm font-medium text-[var(--text)] disabled:opacity-40"
+          disabled={
+            !sections.some(
+              (section) => section.style && Object.keys(section.style).length,
+            )
+          }
+          onClick={() => {
+            commitSections(
+              sections.map((section) => ({ ...section, style: undefined })),
+            );
+            setNotice(
+              "Global style applied to all sections; per-section overrides cleared. Undo restores them.",
+            );
+          }}
+        >
+          Apply global style to all sections
+        </button>
       </Group>
       {sections.map((section, idx) => (
         <Group
@@ -6259,11 +6528,12 @@ export function App() {
             placeholder="The situation {{user}} walks into"
             onChange={(v) => setCardField("scenario", v)}
           />
-          <CardTextArea
+          <GreetingField
             label="First message"
             value={card.firstMessage}
             rows={6}
             placeholder="The opening message that starts every chat"
+            charName={card.title}
             onChange={(v) => setCardField("firstMessage", v)}
           />
           <div className="flex flex-col gap-2">
@@ -6272,10 +6542,11 @@ export function App() {
             </p>
             {card.alternateGreetings.map((greeting, i) => (
               <div key={i} className="flex flex-col gap-1">
-                <CardTextArea
+                <GreetingField
                   label={`Alternate greeting ${i + 1}`}
                   value={greeting}
                   rows={4}
+                  charName={card.title}
                   onChange={(v) =>
                     setCardField(
                       "alternateGreetings",
@@ -6309,6 +6580,20 @@ export function App() {
                     }}
                   >
                     ↓ Down
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Duplicate alternate greeting ${i + 1}`}
+                    className="rounded-md border border-[var(--border)] px-2 py-0.5 text-xs text-[var(--text)]"
+                    onClick={() =>
+                      setCardField("alternateGreetings", [
+                        ...card.alternateGreetings.slice(0, i + 1),
+                        greeting,
+                        ...card.alternateGreetings.slice(i + 1),
+                      ])
+                    }
+                  >
+                    Duplicate
                   </button>
                   <button
                     type="button"
@@ -7221,8 +7506,8 @@ export function App() {
                 <span className="block text-sm font-bold text-[var(--text)]">1. Content</span>
                 <span className="mt-0.5 block text-[13px] leading-snug text-[var(--dim)]">
                   Write your sections. Blocks—collapsible, chip row, section
-                  header, divider, warning card, image slot, and wax seal—live inside
-                  each section under “Blocks in this section.” Body text is
+                  header, divider, warning card, callout, metadata strip, image slot,
+                  and wax seal—live inside each section under “Blocks in this section.” Body text is
                   markdown-lite: {"**bold**"}, {"*italic*"}, and links.
                   “Section presets” and “Export order” sit below your
                   sections here; Export order's home is In / Out.
