@@ -8,6 +8,11 @@ with the styled bio embedded.
 It grew out of styling a bio for Vintermyr — the **Vintermyr Winter**
 preset is where it all started.
 
+Companion tool: the
+[Praesidium Profile Editor](https://sanaprae.github.io/praesidium-janitor-profile-editor/)
+styles your JanitorAI / Chub profile page. The editor header links
+there too ("Profile editor ↗").
+
 ## Using the hosted editor
 
 Just open the hosted page — no account, no install. Everything runs in
@@ -17,16 +22,20 @@ your browser:
   state, and your default editor theme live in this browser's
   localStorage.** There is no server copy.
 - Clearing browser data erases them. Back up first: **Saved →
-  Download backup (JSON)** carries every saved design and section
-  preset in one file, and restoring it adds copies alongside what's
-  already there. For a single design, the **In / Out** tab's design
+  Download backup (JSON)** carries every saved design, section
+  preset, and shared theme in one file, and restoring it adds copies
+  alongside what's already there. For a single design, the
+  **In / Out** tab's design
   bundle restores the exact look (content, style variables, card
   fields, and avatar when it fits).
 - Anyone using this same browser profile can see saved designs —
   there is no account or password. On a shared computer, treat the
   library as visible to whoever sits down at that browser.
 - Browser storage is finite and shared with other apps on the same
-  site. A saved design — avatar image included — is capped at about
+  site — including the companion profile editor. **Saved** shows a
+  meter of how much of the ~5 MB quota this site is using, so you
+  can see quota pressure before a save fails. A saved design —
+  avatar image included — is capped at about
   150 KB so a few avatar designs can't exhaust the shared quota, and
   an avatar too large for that stays in the editor for the session
   (a design bundle or library backup can still carry it). If storage

@@ -122,6 +122,41 @@ const UI_KEY = "praesidium-css-editor-ui-v1";
 /** Who viewed last on this browser, so their own scoped state can load
  *  synchronously next visit instead of the shared fallback copy. */
 const LAST_VIEWER_KEY = "praesidium-css-editor-last-viewer-v1";
+/** The companion profile-page editor, linked from the header so the
+ *  two hosted editors read as one suite. */
+const PROFILE_EDITOR_URL =
+  "https://sanaprae.github.io/praesidium-janitor-profile-editor/";
+/** Typical per-origin localStorage quota. Browsers vary, so the Saved
+ *  meter presents it as approximate ("~5 MB"). */
+const BROWSER_STORAGE_QUOTA_BYTES = 5 * 1024 * 1024;
+
+/**
+ * Bytes this browser holds in localStorage for this site, counted the
+ * way the quota is: every key and value, two bytes per character
+ * (UTF-16). Counts the whole origin, not just this editor's keys —
+ * on the hosted site both Praesidium editors share one quota, and
+ * that shared total is what decides whether a save fits. Null when
+ * storage can't be read at all.
+ */
+function measureLocalStorageBytes(): number | null {
+  try {
+    let total = 0;
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key === null) continue;
+      total += (key.length + (localStorage.getItem(key)?.length ?? 0)) * 2;
+    }
+    return total;
+  } catch {
+    return null;
+  }
+}
+
+function formatStorageBytes(bytes: number): string {
+  if (bytes < 1024 * 1024)
+    return `${Math.max(bytes === 0 ? 0 : 1, Math.round(bytes / 1024))} KB`;
+  return `${Number((bytes / (1024 * 1024)).toFixed(2))} MB`;
+}
 
 interface LastViewer {
   id: string;
@@ -1301,9 +1336,12 @@ function SectionStyleEditor({
             chalkboard, and poster sunburst. Scanlines pair with a
             dashed edge; glass stays translucent (its blur is unverified
             on Janitor and falls back to the tint); book cover plus color
-            cycling makes alternating gilt book sections. Paper is
-            opaque, so panel opacity doesn't apply to it; pair it with
-            dark text. Torn edges keep at least 16px of padding so the
+            cycling makes alternating gilt book sections. Named surfaces
+            are opaque, so panel opacity doesn't apply to them (glass
+            stays translucent; a flat panel keeps the slider) — a low
+            opacity left over from another design can't darken the
+            surface over the background behind it. Pair paper with dark
+            text. Torn edges keep at least 16px of padding so the
             deckle never eats the text.
           </Note>
           {slider("panelRotation", "Panel tilt", { min: -2, max: 2, step: 0.1, unit: "°" })}
@@ -1850,7 +1888,7 @@ function SharedThemeRow({
       </div>
       <p className="mt-0.5 text-[13px] leading-snug text-[var(--dim)]">
         by {theme.maker_label}
-        {theme.is_mine ? " (you)" : ""}
+        {theme.is_mine && theme.maker_label !== "You" ? " (you)" : ""}
         {theme.last_edited_by_label !== theme.maker_label
           ? ` · last edited by ${theme.last_edited_by_label}`
           : ""}
@@ -2113,6 +2151,11 @@ export function App() {
   const [resumeDismissed, setResumeDismissed] = useState(false);
   const [autoResumed, setAutoResumed] = useState(false);
   const [notice, setNotice] = useState("");
+  /** Which inline Copy button just succeeded ("tags", "greeting-2", …),
+   *  so its label can flip to "Copied ✓" beside the field — the header
+   *  notice alone is off-screen from the card panel. */
+  const [copiedField, setCopiedField] = useState<string | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
   const [saveError, setSaveError] = useState("");
   const [previewWidth, setPreviewWidth] = useState<PreviewWidth>(initialUi.previewWidth);
   const [pageDark, setPageDark] = useState(initialUi.pageDark);
@@ -2133,6 +2176,9 @@ export function App() {
   // Full-library backup/restore (Saved tab).
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupError, setBackupError] = useState("");
+  /** localStorage bytes used on this site, for the Saved meter.
+   *  Null until measured, or when storage can't be read. */
+  const [storageUsedBytes, setStorageUsedBytes] = useState<number | null>(null);
   // Look-preset picker (Style): favorites/recents/show/sort/view are
   // per-person interface state (persisted with the rest); the search
   // text is this-visit only, so returning never opens on a stale filter.
@@ -4450,12 +4496,69 @@ export function App() {
     setNotice("Style reset to the editor default. Undo brings the old look back.");
   }
 
-  async function copyText(text: string, label: string) {
+  // Saved storage meter: re-measure when the Saved tab opens and
+  // whenever the library lists change (a save/delete/duplicate/
+  // restore just landed), plus on focus and cross-tab storage
+  // changes so edits in the companion editor show up too.
+  useEffect(() => {
+    const refresh = () => setStorageUsedBytes(measureLocalStorageBytes());
+    refresh();
+    window.addEventListener("storage", refresh);
+    window.addEventListener("focus", refresh);
+    return () => {
+      window.removeEventListener("storage", refresh);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [tab, designs.data, sectionPresets.data, sharedThemes.data]);
+
+  /** Legacy clipboard path for contexts where the async Clipboard
+   *  API is missing or refused (permissions, non-secure origin,
+   *  some in-app WebViews): a temporary off-screen textarea. */
+  function copyTextFallback(text: string): boolean {
     try {
-      await navigator.clipboard.writeText(text);
-      setNotice(`${label} copied — ${text.length.toLocaleString()} characters.`);
+      const area = document.createElement("textarea");
+      area.value = text;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.select();
+      area.setSelectionRange(0, text.length);
+      const copied = document.execCommand("copy");
+      area.remove();
+      return copied;
     } catch {
-      setNotice(`Couldn't reach the clipboard. Select the text in Export and copy it manually.`);
+      return false;
+    }
+  }
+
+  async function copyText(text: string, label: string, copiedKey?: string) {
+    let copied = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+    if (!copied) copied = copyTextFallback(text);
+    if (copied) {
+      setNotice(`${label} copied — ${text.length.toLocaleString()} characters.`);
+      if (copiedKey) {
+        setCopiedField(copiedKey);
+        if (copiedTimerRef.current !== null) {
+          window.clearTimeout(copiedTimerRef.current);
+        }
+        copiedTimerRef.current = window.setTimeout(
+          () => setCopiedField(null),
+          2500,
+        );
+      }
+    } else {
+      setNotice(
+        `Couldn't copy ${label} automatically. Select the text and copy it manually.`,
+      );
     }
   }
   function downloadBlob(filename: string, blob: Blob): boolean {
@@ -4697,15 +4800,11 @@ export function App() {
         setNotice("Design bundle imported with its style variables. Save it to keep it in the list.");
       } else if (detected === "html") {
         const result = parseInlineHtml(text);
-        setConfig((c) => ({
-          ...c,
-          ...result.config,
-          titleText: c.titleText,
-          subtitleText: c.subtitleText,
-          footerText: c.footerText,
-          footerDivider: c.footerDivider,
-          footerMarginTop: c.footerMarginTop,
-        }));
+        // The imported bio's own title/subtitle/footer win (the
+        // importer recovers them into result.config, empty when
+        // absent) — preserving the current design's here left
+        // Card A's title sitting on Card B's bio.
+        setConfig((c) => ({ ...c, ...result.config }));
         setSections(sanitizeSections(result.sections));
         setNestedUi({});
         setNotice(
@@ -4785,29 +4884,13 @@ export function App() {
       const { fields, description } = cardJsonToFields(extracted.parsed);
       const { html: descriptionHtml } = splitDescription(description);
       let recoveredNote = "";
-      if (
-        descriptionHtml.includes("<") &&
-        !descriptionHtml.includes("data-jce-block") &&
-        !descriptionHtml.includes("data-jce-panel")
-      ) {
-        recoveredNote +=
-          " Heads up: this card's description has HTML but no editor" +
-          " recovery data (data-jce-block / data-jce-panel) — it was" +
-          " hand-edited outside the editor or round-tripped through" +
-          " Janitor, so blocks and panels fall back to best-effort" +
-          " recovery below and may come back as plain sections.";
-      }
       if (descriptionHtml.includes("<")) {
         const result = parseInlineHtml(descriptionHtml);
-        setConfig((c) => ({
-          ...c,
-          ...result.config,
-          titleText: c.titleText,
-          subtitleText: c.subtitleText,
-          footerText: c.footerText,
-          footerDivider: c.footerDivider,
-          footerMarginTop: c.footerMarginTop,
-        }));
+        // The imported bio's own title/subtitle/footer win (the
+        // importer recovers them into result.config, empty when
+        // absent) — preserving the current design's here left
+        // Card A's title sitting on Card B's bio.
+        setConfig((c) => ({ ...c, ...result.config }));
         setSections(sanitizeSections(result.sections));
         setNestedUi({});
         recoveredNote =
@@ -4818,10 +4901,31 @@ export function App() {
             : "") +
           "). Check the preview before re-exporting — re-import recovers " +
           "content, blocks, and main style values, not every fine setting.";
+        if (
+          !descriptionHtml.includes("data-jce-block") &&
+          !descriptionHtml.includes("data-jce-panel")
+        ) {
+          recoveredNote +=
+            " Heads up: this card's description has HTML but no editor" +
+            " recovery data (data-jce-block / data-jce-panel) — it was" +
+            " hand-edited outside the editor or round-tripped through" +
+            " Janitor, so blocks and panels fell back to best-effort" +
+            " recovery and may come back as plain sections.";
+        }
       } else if (descriptionHtml.trim()) {
         const parsed = parsePlaintext(descriptionHtml);
         setSections(sanitizeSections(parsed));
         setNestedUi({});
+        // A plain-text description carries no title/subtitle/footer
+        // fields, so clear the previous design's rather than leaving
+        // them on this card's bio.
+        setConfig((c) => ({
+          ...c,
+          titleText: "",
+          subtitleText: "",
+          captionText: "",
+          footerText: "",
+        }));
         recoveredNote = " Its plain-text description was brought into the editor.";
       } else {
         recoveredNote = " It had no description, so the editor content was left as-is.";
@@ -5338,10 +5442,10 @@ export function App() {
             Shared themes
           </h4>
           <Note>
-            Looks saved here live in this browser's theme library,
-            labeled with who made them. A theme is style only —
-            frame, background, fonts, and colors. It never carries a
-            title, banner, sections, or any other words.
+            Looks saved here live in this browser's theme library.
+            A theme is style only — frame, background, fonts, and
+            colors. It never carries a title, banner, sections, or
+            any other words.
           </Note>
           {sharedThemes.data && !sharedThemes.data.canSave ? (
             <Note>
@@ -5396,7 +5500,7 @@ export function App() {
             <p className="text-sm text-[var(--dim)]">
               No shared themes yet.
               {sharedThemes.data.canSave
-                ? " Tune a look you like, name it above, and it lands here with your name on it."
+                ? " Tune a look you like, name it above, and it lands here in this browser."
                 : ""}
             </p>
           ) : (
@@ -5647,15 +5751,44 @@ export function App() {
       </Group>
 
       <Group title="Banner & caption" hint="image set in Content">
-        <Slider label="Banner height" value={config.bannerHeight} min={60} max={480} step={10} unit="px" onChange={(v) => set("bannerHeight", v)} />
+        <SelectField
+          label="Banner fit"
+          value={config.bannerFit}
+          onChange={(v) => set("bannerFit", v)}
+          options={[
+            { label: "Show whole width — shrink height on narrow screens", value: "whole" },
+            { label: "Fill the height — may crop the sides", value: "cover" },
+          ]}
+        />
+        <SelectField
+          label="Banner alignment"
+          value={config.bannerAlign}
+          onChange={(v) => set("bannerAlign", v)}
+          options={[
+            { label: "Center", value: "center" },
+            { label: "Left", value: "left" },
+            { label: "Right", value: "right" },
+          ]}
+        />
+        <Note>
+          “Show whole width” always shows the image's full width: in a narrow column
+          (Janitor on a phone) the banner gets shorter instead of cropping its sides,
+          so words baked into the image edges aren't cut off. In a wide column the
+          banner stops growing at the max height, which can leave it narrower than
+          the column — Banner alignment chooses where it sits in that space (Center
+          unless you change it). “Fill the height” always uses the full banner
+          height and crops whatever doesn't fit. The caption has its own alignment
+          below.
+        </Note>
+        <Slider label={config.bannerFit === "cover" ? "Banner height" : "Banner max height"} value={config.bannerHeight} min={60} max={480} step={10} unit="px" onChange={(v) => set("bannerHeight", v)} />
         <Slider label="Banner opacity" value={config.bannerOpacity} min={10} max={100} unit="%" onChange={(v) => set("bannerOpacity", v)} />
         <Slider label="Banner corner radius" value={config.bannerRadius} min={0} max={48} unit="px" onChange={(v) => set("bannerRadius", v)} />
         <SelectField
-          label="Banner crop focus"
+          label="Banner crop focus (top to bottom)"
           value={config.bannerPosition}
           onChange={(v) => set("bannerPosition", v)}
           options={[
-            { label: "Center", value: "center" },
+            { label: "Middle", value: "center" },
             { label: "Top", value: "top" },
             { label: "Bottom", value: "bottom" },
           ]}
@@ -5910,8 +6043,11 @@ export function App() {
           reads as glass. Book cover plus color cycling gives alternating
           gilt book sections. Chip rows set to inherit use the default
           chip shape above, so Dive Bar's patch tags arrive with the
-          preset. Paper is opaque (panel opacity doesn't
-          apply); pair it with dark text. Any of these can be overridden
+          preset. Named surfaces are opaque (panel opacity doesn't
+          apply to them; glass stays translucent and a flat panel keeps
+          the slider), so a low opacity can't darken a surface over the
+          background behind it. Pair paper with dark text. Any of these
+          can be overridden
           for one section in Content.
         </Note>
         <Slider label="Panel tilt" value={config.panelRotation} min={-2} max={2} step={0.1} unit="°" onChange={(v) => set("panelRotation", v)} />
@@ -7249,7 +7385,7 @@ export function App() {
             {avatar
               ? avatarFitsSave
                 ? "Save design stores the avatar with the card fields, and the design bundle carries it too."
-                : `This avatar is too large to store with the saved design (the whole save must stay under ~400 KB), so it's kept for this session only — re-add it after reloading.${
+                : `This avatar is too large to store with the saved design (the whole save must stay under ~150 KB), so it's kept for this session only — re-add it after reloading.${
                     avatarFitsBundle
                       ? " The design bundle does carry it."
                       : " It's also too large for the design bundle."
@@ -7384,8 +7520,9 @@ export function App() {
             <Note>
               These are stored in the card PNG, and other apps may read
               them — but Janitor&rsquo;s import keeps only the first
-              message and drops alternate greetings. Paste each one into
-              Janitor yourself before the first save there.
+              message and drops alternate greetings. Use Copy beside
+              each one and paste it into Janitor yourself before the
+              first save there.
               {alternateGreetingCount > 0
                 ? ` You have ${alternateGreetingCount} alternate greeting${alternateGreetingCount === 1 ? "" : "s"} to paste in.`
                 : ""}
@@ -7405,6 +7542,21 @@ export function App() {
                   }
                 />
                 <div className="flex flex-wrap gap-1">
+                  <button
+                    type="button"
+                    aria-label={`Copy alternate greeting ${i + 1}`}
+                    className="rounded-md border border-[var(--border)] px-2 py-0.5 text-xs font-medium text-[var(--text)] disabled:opacity-40"
+                    disabled={!greeting}
+                    onClick={() =>
+                      copyText(
+                        greeting,
+                        `Alternate greeting ${i + 1}`,
+                        `greeting-${i}`,
+                      )
+                    }
+                  >
+                    {copiedField === `greeting-${i}` ? "Copied ✓" : "Copy"}
+                  </button>
                   <button
                     type="button"
                     aria-label={`Move alternate greeting ${i + 1} up`}
@@ -7471,12 +7623,29 @@ export function App() {
               + Add alternate greeting
             </button>
           </div>
-          <TextField
-            label="Tags (comma-separated)"
-            value={card.tags}
-            placeholder="slow burn, horror, any POV"
-            onChange={(v) => setCardField("tags", v)}
-          />
+          <div className="flex flex-col gap-1">
+            <TextField
+              label="Tags (comma-separated)"
+              value={card.tags}
+              placeholder="slow burn, horror, any POV"
+              onChange={(v) => setCardField("tags", v)}
+            />
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                aria-label="Copy tags"
+                className="rounded-md border border-[var(--border)] px-2 py-0.5 text-xs font-medium text-[var(--text)] disabled:opacity-40"
+                disabled={!card.tags.trim()}
+                onClick={() => copyText(card.tags, "Tags", "tags")}
+              >
+                {copiedField === "tags" ? "Copied ✓" : "Copy tags"}
+              </button>
+              <span className="text-xs text-[var(--dim)]">
+                Janitor asks for tags again on import — copy these in
+                before the first save there.
+              </span>
+            </div>
+          </div>
           <TextField
             label="Creator name (optional)"
             value={card.creator}
@@ -7944,6 +8113,14 @@ export function App() {
     </details>
   );
 
+  const storagePercent =
+    storageUsedBytes === null
+      ? 0
+      : Math.min(
+          100,
+          (storageUsedBytes / BROWSER_STORAGE_QUOTA_BYTES) * 100,
+        );
+
   const savedControls = (
     <div className="flex flex-col gap-4">
       <label className="flex flex-col gap-1 text-sm text-[var(--text)]">
@@ -8019,6 +8196,48 @@ export function App() {
           save into. Copy a design bundle from In / Out to keep your work.
         </p>
       )}
+      <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+          <p className="text-sm font-semibold text-[var(--text)]">
+            Browser storage on this site
+          </p>
+          <p className="text-sm text-[var(--dim)]">
+            {storageUsedBytes === null
+              ? "Couldn't measure it here"
+              : `~${formatStorageBytes(storageUsedBytes)} of ~5 MB used`}
+          </p>
+        </div>
+        <div
+          role="meter"
+          aria-label="Browser storage used on this site"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(storagePercent)}
+          className="mt-2 h-2 overflow-hidden rounded-full bg-[var(--surface2)]"
+        >
+          <div
+            className="h-full rounded-full"
+            style={{
+              width: `${storagePercent}%`,
+              background:
+                storagePercent >= 90
+                  ? "var(--danger)"
+                  : storagePercent >= 75
+                    ? "var(--brass)"
+                    : "var(--accent)",
+            }}
+          />
+        </div>
+        <div className="mt-1.5">
+          <Note>
+            Both Praesidium editors on this site share this storage:
+            saved designs, section presets, themes, drafts, and avatar
+            images in either one count toward it. If it nears full,
+            download a library backup below, then delete saved designs
+            or section presets you no longer need.
+          </Note>
+        </div>
+      </div>
       <div className="flex flex-col gap-2">
         {designs.isPending && <p className="text-sm text-[var(--dim)]">Loading saved designs…</p>}
         {designs.error && (
@@ -8216,6 +8435,15 @@ export function App() {
           {name || "Untitled design"}
           {currentId !== null ? <span className="ml-2 text-xs font-normal text-[var(--dim)]">saved</span> : null}
         </p>
+        <a
+          href={PROFILE_EDITOR_URL}
+          target="_blank"
+          rel="noreferrer"
+          title="Style your JanitorAI / Chub profile page in the companion editor"
+          className="rounded-md px-2 py-1.5 text-sm font-medium text-[var(--dim)] underline decoration-dotted underline-offset-4 hover:text-[var(--text)]"
+        >
+          Profile editor ↗
+        </a>
         <button
           type="button"
           aria-label="Undo"
@@ -8498,8 +8726,9 @@ export function App() {
                 <span className="mt-0.5 block text-[13px] leading-snug text-[var(--dim)]">
                   Choose presets — search them, filter by category, star
                   favorites — plus fonts and colors for the whole bio.
-                  “Shared themes” sits at the bottom of Presets: looks
-                  everyone here can apply, labeled with who made them.
+                  “Shared themes” sits at the bottom of Presets:
+                  style-only looks saved in this browser that you can
+                  apply to any design.
                   Groups run outside-in: frame, background, banner, then
                   title down to footer.
                 </span>

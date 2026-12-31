@@ -26,6 +26,7 @@
 const PREFIX = "praesidium-css-editor-";
 const DESIGNS_KEY = `${PREFIX}designs-v1`;
 const PRESETS_KEY = `${PREFIX}section-presets-v1`;
+const SHARED_THEMES_KEY = `${PREFIX}shared-themes-v1`;
 const THEME_KEY = `${PREFIX}default-theme-v1`;
 const UI_STATE_KEY = `${PREFIX}ui-v1`;
 const DRAFT_KEY = `${PREFIX}draft-v1`;
@@ -67,8 +68,12 @@ migrateLegacyKeys();
 
 /**
  * Real write probe: canSave must not promise saving in a browser
- * that blocks storage (private mode, site data off) or whose shared
- * quota is already full. Writes and removes a one-byte key.
+ * that blocks storage (private mode, site data off). Writes and
+ * removes a one-byte key. A full shared quota is different from
+ * blocked storage: reads and deletes still work, and deleting is
+ * exactly how the user frees room — so report storage as available
+ * and let individual writes surface the quota error with its
+ * recovery wording instead of misreporting the library as blocked.
  */
 function storageAvailable(): boolean {
   try {
@@ -76,8 +81,8 @@ function storageAvailable(): boolean {
     localStorage.setItem(probe, "1");
     localStorage.removeItem(probe);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    return isQuotaError(error);
   }
 }
 
@@ -92,6 +97,22 @@ interface StoredPreset {
   id: number;
   name: string;
   payload: string;
+  updated_at: string;
+}
+
+// On the hosted build there is one browser and one maker, so shared
+// themes are simply this browser's theme library, labeled "You".
+// The shape mirrors the server build, where themes are the one layer
+// shared between people and carry their maker's name.
+interface StoredSharedTheme {
+  id: number;
+  name: string;
+  payload: string;
+  maker_label: string;
+  last_edited_by_label: string;
+  based_on_name: string | null;
+  based_on_maker_label: string | null;
+  is_mine: boolean;
   updated_at: string;
 }
 
@@ -198,6 +219,54 @@ function savedAtOf(raw: string | null | undefined): number {
   } catch {
     return 0;
   }
+}
+
+/**
+ * A theme is style only. Strip the content-bearing config fields
+ * (title, subtitle, banner, caption, footer, hint word, load-in
+ * order) and any non-primitive value before storing, matching the
+ * server build: a theme never carries someone's words.
+ */
+const THEME_CONTENT_KEYS = new Set([
+  "titleText",
+  "subtitleText",
+  "bannerUrl",
+  "captionText",
+  "footerText",
+  "summaryHint",
+  "bannerSlot",
+  "titleSlot",
+  "subtitleSlot",
+  "footerSlot",
+  "matterOrder",
+]);
+
+function cleanThemePayload(payload: string): string {
+  if (payload.length < 2 || payload.length > 50_000) {
+    throw new Error("That theme is too large to store in this browser.");
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(payload);
+  } catch {
+    throw new Error("That theme couldn't be saved because it wasn't readable.");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("That theme couldn't be saved because it wasn't readable.");
+  }
+  const clean: Record<string, string | number | boolean> = {};
+  for (const [key, value] of Object.entries(parsed)) {
+    if (THEME_CONTENT_KEYS.has(key)) continue;
+    if (!/^[a-zA-Z][a-zA-Z0-9]*$/.test(key)) continue;
+    if (typeof value === "string") clean[key] = value.slice(0, 500);
+    else if (typeof value === "number" && Number.isFinite(value))
+      clean[key] = value;
+    else if (typeof value === "boolean") clean[key] = value;
+  }
+  if (Object.keys(clean).length === 0) {
+    throw new Error("That theme has no style settings in it to save.");
+  }
+  return JSON.stringify(clean);
 }
 
 export const api = {
@@ -397,6 +466,103 @@ export const api = {
       throw new Error("That section preset isn't in your library.");
     }
     writeJson(PRESETS_KEY, next);
+    return { ok: true };
+  },
+
+  async listSharedThemes(_args: Record<string, never>) {
+    const themes = readJson<StoredSharedTheme[]>(SHARED_THEMES_KEY, []);
+    return {
+      themes: [...themes].sort((a, b) =>
+        b.updated_at.localeCompare(a.updated_at),
+      ),
+      canSave: storageAvailable(),
+    };
+  },
+
+  async saveSharedTheme(args: {
+    id: number | null;
+    name: string;
+    payload: string;
+  }) {
+    const name = checkName(args.name);
+    const payload = cleanThemePayload(args.payload);
+    const themes = readJson<StoredSharedTheme[]>(SHARED_THEMES_KEY, []);
+    const now = new Date().toISOString();
+    if (args.id !== null) {
+      const row = themes.find((t) => t.id === args.id);
+      if (!row) {
+        throw new Error(
+          "That theme isn't yours to update. Copy it under your own name to tweak it — the original stays as its maker left it.",
+        );
+      }
+      row.name = name;
+      row.payload = payload;
+      row.last_edited_by_label = "You";
+      row.updated_at = now;
+      writeJson(SHARED_THEMES_KEY, themes);
+      return { id: row.id };
+    }
+    const row: StoredSharedTheme = {
+      id: nextId(themes),
+      name,
+      payload,
+      maker_label: "You",
+      last_edited_by_label: "You",
+      based_on_name: null,
+      based_on_maker_label: null,
+      is_mine: true,
+      updated_at: now,
+    };
+    themes.push(row);
+    writeJson(SHARED_THEMES_KEY, themes);
+    return { id: row.id };
+  },
+
+  async copySharedTheme(args: { id: number }) {
+    const themes = readJson<StoredSharedTheme[]>(SHARED_THEMES_KEY, []);
+    const source = themes.find((t) => t.id === args.id);
+    if (!source) {
+      throw new Error("That theme isn't in the shared library anymore.");
+    }
+    const row: StoredSharedTheme = {
+      id: nextId(themes),
+      name: `${source.name} copy`.slice(0, 120),
+      payload: source.payload,
+      maker_label: "You",
+      last_edited_by_label: "You",
+      based_on_name: source.name,
+      based_on_maker_label: source.maker_label,
+      is_mine: true,
+      updated_at: new Date().toISOString(),
+    };
+    themes.push(row);
+    writeJson(SHARED_THEMES_KEY, themes);
+    return { id: row.id };
+  },
+
+  async renameSharedTheme(args: { id: number; name: string }) {
+    const name = checkName(args.name);
+    const themes = readJson<StoredSharedTheme[]>(SHARED_THEMES_KEY, []);
+    const row = themes.find((t) => t.id === args.id);
+    if (!row) {
+      throw new Error(
+        "That theme isn't yours to rename. Copy it to make your own version.",
+      );
+    }
+    row.name = name;
+    row.last_edited_by_label = "You";
+    row.updated_at = new Date().toISOString();
+    writeJson(SHARED_THEMES_KEY, themes);
+    return { id: row.id };
+  },
+
+  async deleteSharedTheme(args: { id: number }) {
+    const themes = readJson<StoredSharedTheme[]>(SHARED_THEMES_KEY, []);
+    const next = themes.filter((t) => t.id !== args.id);
+    if (next.length === themes.length) {
+      throw new Error("That theme isn't yours to delete.");
+    }
+    writeJson(SHARED_THEMES_KEY, next);
     return { ok: true };
   },
 };

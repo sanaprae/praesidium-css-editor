@@ -283,6 +283,14 @@ export function parseInlineHtml(html: string): HtmlImport {
   }
   const blocks = root.querySelectorAll("p, summary, details, h1, h2, h3, h4, div");
   const seen = new Set<Element>();
+  // Frame matter (title, subtitle, banner caption, footer) is not
+  // section content: exported HTML marks it data-jce-matter so it
+  // restores into its own fields instead of landing as Section 1
+  // while the previous design's title stays on top. Exports from
+  // before the marker (or with attributes stripped) are recognized
+  // by their exact style fingerprint below.
+  const matterSeen = new Set<string>();
+  const recoveredMatter: string[] = [];
   blocks.forEach((el) => {
     if (seen.has(el)) return;
     if (el.hasAttribute("data-jce-panel")) {
@@ -348,6 +356,123 @@ export function parseInlineHtml(html: string): HtmlImport {
     if (/^[❦❧✦✧†·—❄☙⁂◆◇✿\s]+$/.test(text)) return;
     const style = el.getAttribute("style") ?? "";
     const size = pxNumber(styleValue(style, "font-size"));
+    const matterKind = ((): string | null => {
+      if (tag !== "div") return null;
+      const marked = el.getAttribute("data-jce-matter");
+      if (
+        marked === "title" ||
+        marked === "subtitle" ||
+        marked === "footer" ||
+        marked === "caption"
+      )
+        return marked;
+      // Legacy fingerprint: matter divs are the only exported divs
+      // whose style opens with overflow-wrap, carries font-style,
+      // and ends in one of these exact margins (subtitle 24px
+      // below, title 6px below when a subtitle follows or 22px
+      // without, caption 22px below at caption size, footer with
+      // only a top margin). Block innards that share the opening
+      // lack font-style or use different margins.
+      if (!style.startsWith("overflow-wrap:break-word;font-family:")) return null;
+      if (!style.includes(";font-style:")) return null;
+      const margin = styleValue(style, "margin");
+      if (margin === "0 0 24px 0") return "subtitle";
+      if (margin === "0 0 6px 0") return "title";
+      if (margin === "0 0 22px 0")
+        return size !== null && fontSize !== null && size >= fontSize + 5
+          ? "title"
+          : "caption";
+      if (margin !== null && /^\d+(\.\d+)?px 0 0 0$/.test(margin))
+        return "footer";
+      return null;
+    })();
+    if (matterKind && !matterSeen.has(matterKind)) {
+      matterSeen.add(matterKind);
+      seen.add(el);
+      el.querySelectorAll("*").forEach((child) => seen.add(child));
+      const weight = Number(styleValue(style, "font-weight"));
+      const spacing = pxNumber(styleValue(style, "letter-spacing"));
+      const lineHeightValue = styleValue(style, "line-height");
+      const matterStyle = {
+        font: styleValue(style, "font-family") ?? undefined,
+        size: size ?? undefined,
+        weight: Number.isFinite(weight) && weight > 0 ? weight : undefined,
+        italic: styleValue(style, "font-style") === "italic",
+        color: firstHex(styleValue(style, "color")) ?? undefined,
+        align: styleValue(style, "text-align") ?? undefined,
+        spacing: spacing ?? undefined,
+        transform: styleValue(style, "text-transform") ?? undefined,
+        lineHeight:
+          lineHeightValue && /^[\d.]+$/.test(lineHeightValue)
+            ? Number(lineHeightValue)
+            : undefined,
+      };
+      if (matterKind === "title") {
+        config.titleText = text;
+        if (matterStyle.font) config.titleFont = matterStyle.font;
+        if (matterStyle.size) config.titleSize = matterStyle.size;
+        if (matterStyle.weight) config.titleWeight = matterStyle.weight;
+        config.titleItalic = matterStyle.italic;
+        if (matterStyle.color) config.titleColor = matterStyle.color;
+        if (matterStyle.align) config.titleAlign = matterStyle.align;
+        if (matterStyle.spacing !== undefined)
+          config.titleSpacing = matterStyle.spacing;
+        if (matterStyle.transform) config.titleTransform = matterStyle.transform;
+        if (matterStyle.lineHeight)
+          config.titleLineHeight = matterStyle.lineHeight;
+        recoveredMatter.push("title");
+      } else if (matterKind === "subtitle") {
+        config.subtitleText = text;
+        if (matterStyle.font) config.subtitleFont = matterStyle.font;
+        if (matterStyle.align) config.subtitleAlign = matterStyle.align;
+        if (matterStyle.size) config.subtitleSize = matterStyle.size;
+        if (matterStyle.weight) config.subtitleWeight = matterStyle.weight;
+        if (matterStyle.spacing !== undefined)
+          config.subtitleSpacing = matterStyle.spacing;
+        if (matterStyle.transform)
+          config.subtitleTransform = matterStyle.transform;
+        if (matterStyle.lineHeight)
+          config.subtitleLineHeight = matterStyle.lineHeight;
+        if (matterStyle.color) config.subtitleColor = matterStyle.color;
+        config.subtitleItalic = matterStyle.italic;
+        recoveredMatter.push("subtitle");
+      } else if (matterKind === "caption") {
+        config.captionText = text;
+        if (matterStyle.font) config.captionFont = matterStyle.font;
+        if (matterStyle.align) config.captionAlign = matterStyle.align;
+        if (matterStyle.size) config.captionSize = matterStyle.size;
+        if (matterStyle.weight) config.captionWeight = matterStyle.weight;
+        if (matterStyle.spacing !== undefined)
+          config.captionSpacing = matterStyle.spacing;
+        if (matterStyle.transform)
+          config.captionTransform = matterStyle.transform;
+        if (matterStyle.lineHeight)
+          config.captionLineHeight = matterStyle.lineHeight;
+        if (matterStyle.color) config.captionColor = matterStyle.color;
+        config.captionItalic = matterStyle.italic;
+        recoveredMatter.push("banner caption");
+      } else {
+        config.footerText = text;
+        if (matterStyle.font) config.footerFont = matterStyle.font;
+        if (matterStyle.align) config.footerAlign = matterStyle.align;
+        if (matterStyle.size) config.footerSize = matterStyle.size;
+        if (matterStyle.weight) config.footerWeight = matterStyle.weight;
+        if (matterStyle.spacing !== undefined)
+          config.footerSpacing = matterStyle.spacing;
+        if (matterStyle.transform) config.footerTransform = matterStyle.transform;
+        if (matterStyle.lineHeight)
+          config.footerLineHeight = matterStyle.lineHeight;
+        if (matterStyle.color) config.footerColor = matterStyle.color;
+        config.footerItalic = matterStyle.italic;
+        const divider = el.getAttribute("data-jce-footer-divider");
+        if (divider) config.footerDivider = divider;
+        const footerMargin = Number(el.getAttribute("data-jce-footer-margin"));
+        if (Number.isFinite(footerMargin) && footerMargin >= 0)
+          config.footerMarginTop = footerMargin;
+        recoveredMatter.push("footer");
+      }
+      return;
+    }
     const isHeadingTag = /^h[1-4]$/.test(tag) || tag === "summary";
     const isHeading =
       isHeadingTag ||
@@ -383,6 +508,9 @@ export function parseInlineHtml(html: string): HtmlImport {
     }
   });
 
+  if (recoveredMatter.length) {
+    recovered.push(recoveredMatter.join(", "));
+  }
   if (recoveredPanels > 0) {
     recovered.push(
       `${recoveredPanels} section panel${recoveredPanels === 1 ? "" : "s"} (paper, tilt, closing)`,

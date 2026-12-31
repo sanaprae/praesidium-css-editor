@@ -110,6 +110,11 @@ export interface CollapsibleBlock extends BlockBase {
   sideLabel: string;
   body: string;
   variant: "plain" | "hazard" | "accent" | "redacted" | "ledger";
+  /** Label alignment in the header row; the side label stays at the
+   *  opposite edge (right for left/center, left for right). */
+  labelAlign: "left" | "center" | "right";
+  /** Body text alignment; "inherit" follows the section's body alignment. */
+  textAlign: "inherit" | "left" | "center" | "right" | "justify";
   startOpen: boolean;
   /** Optional accordion group: opening one closes siblings (details name). */
   group: string;
@@ -318,7 +323,7 @@ export function createBlock(type: BlockType): Block {
         id, type, placement: "after",
         label: "More details", sideLabel: "OPEN",
         body: "Write the hidden text here. **Bold**, *italic*, and links work the same as section text.",
-        variant: "plain", startOpen: false, group: "",
+        variant: "plain", labelAlign: "left", textAlign: "inherit", startOpen: false, group: "",
         accentColor: null, labelColor: null, textColor: null,
         panelColor: null, textSize: null,
       };
@@ -652,6 +657,21 @@ export interface Config {
   bgColor3: string;
   bgAngle: number;
   bgOpacity: number;
+  /** End fade: a color the background deepens into toward the bottom
+   *  of the description (dark red by default), so the page can darken
+   *  as it reaches the last sections. Strength 0 = off, and existing
+   *  designs render exactly as before. Start is where down the page
+   *  (percent of its height) the fade begins. The renderer uses a
+   *  vivid version of the chosen hue (see endFadeColor), so a very
+   *  dark pick still reads as its color instead of mud. */
+  bgEndFadeColor: string;
+  bgEndFadeStrength: number;
+  bgEndFadeStart: number;
+  /** Carry the fade through section panels, blocks, headings, rules,
+   *  and dividers on the same ramp as the frame wash — panels cover
+   *  most of the background, so without this the fade only shows in
+   *  the gaps between them. */
+  bgEndFadePanels: boolean;
   texture: string; // none | striations | mist | vignette | frost | grain | reeds | rings | grid | dots | diagonal | pinstripe | grille | hazard | sunburst | checker | bricks | scanlines | rain | blinds | snow | gingham | damask | cork | halftone | wood | waves | diamonds | stars | gears
   textureIntensity: number;
   textureColor: string;
@@ -800,7 +820,19 @@ export interface Config {
   bannerOpacity: number;
   bannerRadius: number;
   bannerFade: boolean;
-  bannerPosition: string; // center | top | bottom
+  /** whole | cover. "whole" (the default, and what designs saved
+   *  before this existed get) caps the banner at bannerHeight but
+   *  lets it shrink shorter in a narrow column, so the full image
+   *  width always shows; "cover" always fills bannerHeight and
+   *  crops the sides when the column is narrow. */
+  bannerFit: string;
+  /** left | center | right — where the banner sits in the column
+   *  when it renders narrower than the column (in "whole" fit the
+   *  max-height cap shrinks the banner's width to keep its aspect
+   *  ratio, so a wide column leaves space beside it). Center is
+   *  the default, including for designs saved before this existed. */
+  bannerAlign: string;
+  bannerPosition: string; // center | top | bottom (vertical crop focus)
   bannerFilter: string; // none | muted | mono | sepia | contrast
   captionText: string;
   captionFont: string;
@@ -974,6 +1006,10 @@ export const DEFAULT_CONFIG: Config = {
   bgColor3: "#0a0f0d",
   bgAngle: 165,
   bgOpacity: 100,
+  bgEndFadeColor: "#5b0b14",
+  bgEndFadeStrength: 0,
+  bgEndFadeStart: 55,
+  bgEndFadePanels: true,
   texture: "mist",
   textureIntensity: 45,
   textureColor: "#a8c8b4",
@@ -1098,6 +1134,8 @@ export const DEFAULT_CONFIG: Config = {
   bannerOpacity: 100,
   bannerRadius: 6,
   bannerFade: true,
+  bannerFit: "whole",
+  bannerAlign: "center",
   bannerPosition: "center",
   bannerFilter: "none",
   captionText: "",
@@ -1247,6 +1285,10 @@ const LOOK_BASE: Omit<PresetStyle, keyof PresetCore> = {
   shadowOpacity: 45,
   bgAngle: 165,
   bgOpacity: 100,
+  bgEndFadeColor: "#5b0b14",
+  bgEndFadeStrength: 0,
+  bgEndFadeStart: 55,
+  bgEndFadePanels: true,
   textureIntensity: 35,
   titleSize: 36,
   titleWeight: 600,
@@ -1334,6 +1376,8 @@ const LOOK_BASE: Omit<PresetStyle, keyof PresetCore> = {
   bannerOpacity: 100,
   bannerRadius: 8,
   bannerFade: true,
+  bannerFit: "whole",
+  bannerAlign: "center",
   bannerPosition: "center",
   bannerFilter: "none",
   captionSize: 14,
@@ -2521,8 +2565,416 @@ function backgroundValue(c: Config): string {
     default:
       base = `linear-gradient(${c.bgAngle}deg,${b1},${b2} 58%,${b3})`;
   }
+  // End fade: one vertical wash over the whole background — base
+  // gradient and texture alike. The wash used to sit under the
+  // texture so frost/mist would read on top of the darkening, but a
+  // pale texture (white frost at up to ~0.6 alpha in the corners)
+  // painted over the fade lightened it back out: at 100% strength
+  // the end of a frosted blue bio came out pale pink/mauve instead
+  // of dark red, and no strength could fix it, because the white
+  // layer was always last. Above the texture, the fade darkens the
+  // background itself; the texture still shows wherever the fade
+  // is weak and gives way as the fade deepens, which is what
+  // "darker toward the end" means. Strength 0 emits no layer at
+  // all, so designs without a fade export byte-identically to
+  // before. The wash is only the frame's share of the fade —
+  // panels, blocks, headings, rules, and dividers follow the same
+  // ramp when the carry-through is on (see the end-fade section
+  // below); with it off, intended surfaces like blue collapsibles
+  // stay exactly as set while the background deepens around them.
+  const fade = endFadeGradient(c);
   const tex = textureLayer(c);
-  return tex ? `${tex},${base}` : base;
+  return [fade, tex, base].filter(Boolean).join(",");
+}
+
+// ---------- end fade ----------
+// One ramp drives every surface the fade touches: the frame wash
+// (backgroundValue), each section panel's background gradient, the
+// blocks inside a section, headings, rules, ornaments, accents, and
+// the dividers between sections. The first version ramped the frame
+// by page height but tinted panels flat, by section count, toward a
+// near-black red — so the gaps between panels went plum while the
+// panels themselves stepped through flat muddy taupe and the
+// headings stayed their original color. Inconsistent, and not
+// obvious. Now every surface samples the same eased ramp at its
+// estimated position down the page, panels carry the ramp as a
+// gradient across their own height so adjacent panels meet without
+// a step, and the fade color is used at a vivid saturation so the
+// hue reads as itself at every depth.
+
+/** Panels take this share of the frame wash's alpha: enough to read
+ *  clearly as the fade color, soft enough that panel text keeps its
+ *  contrast (a light parchment panel at full frame alpha would go
+ *  near-black under dark text). */
+const END_FADE_PANEL_FACTOR = 0.62;
+
+function parseHexColor(hex: string): [number, number, number] | null {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
+  if (!m) return null;
+  const n = parseInt(m[1]!, 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+/**
+ * The fade color as rendered: the chosen hue at a saturation and
+ * lightness where it actually reads as that hue. A near-black pick
+ * like #30060a mixed into a light panel only greys it; lifted to
+ * the same hue at 20% lightness (#5b0b14) it tints the panel red.
+ * Picks that are already vivid pass through unchanged, so the
+ * color in the picker is the color on the page for any saturated
+ * choice — only very dark, pale, or grey picks are lifted.
+ */
+export function endFadeColor(c: Config): string {
+  const rgb = parseHexColor(c.bgEndFadeColor);
+  if (!rgb) return c.bgEndFadeColor;
+  const [r, g, b] = rgb.map((v) => v / 255) as [number, number, number];
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const lightness = (max + min) / 2;
+  const delta = max - min;
+  const saturation =
+    delta === 0 ? 0 : delta / (1 - Math.abs(2 * lightness - 1));
+  if (saturation >= 0.45 && lightness >= 0.16 && lightness <= 0.42) {
+    return c.bgEndFadeColor;
+  }
+  let hue = 0;
+  if (delta !== 0) {
+    if (max === r) hue = 60 * (((g - b) / delta) % 6);
+    else if (max === g) hue = 60 * ((b - r) / delta + 2);
+    else hue = 60 * ((r - g) / delta + 4);
+  }
+  if (hue < 0) hue += 360;
+  // A near-grey pick stays grey — only its lightness is lifted
+  // into the range where the wash reads. Any real hue is boosted
+  // to full saturation so the tint reads as that color.
+  const s = saturation < 0.08 ? saturation : Math.max(saturation, 0.62);
+  const l = Math.max(0.2, Math.min(0.34, lightness));
+  const chroma = (1 - Math.abs(2 * l - 1)) * s;
+  const x = chroma * (1 - Math.abs(((hue / 60) % 2) - 1));
+  const m = l - chroma / 2;
+  const sector = Math.floor(hue / 60) % 6;
+  const channels: [number, number, number][] = [
+    [chroma, x, 0],
+    [x, chroma, 0],
+    [0, chroma, x],
+    [0, x, chroma],
+    [x, 0, chroma],
+    [chroma, 0, x],
+  ];
+  const [cr, cg, cb] = channels[sector]!;
+  const toHex = (v: number) =>
+    Math.round((v + m) * 255)
+      .toString(16)
+      .padStart(2, "0");
+  return `#${toHex(cr)}${toHex(cg)}${toHex(cb)}`;
+}
+
+function endFadeStrength01(c: Config): number {
+  return Math.max(0, Math.min(100, c.bgEndFadeStrength)) / 100;
+}
+
+function endFadeStart01(c: Config): number {
+  return Math.max(0, Math.min(95, c.bgEndFadeStart)) / 100;
+}
+
+/**
+ * Frame-wash alpha at a fraction of the page height, 0..1. The ramp
+ * eases out (fast at first, settling into full strength) so the
+ * last sections sit in the deep end of the fade instead of only
+ * the final edge reaching it — with a straight ramp the Content
+ * Warnings heading, a screen above the bottom, was barely tinted.
+ */
+export function endFadeAlphaAt(c: Config, pageFraction: number): number {
+  const strength = endFadeStrength01(c);
+  if (strength <= 0) return 0;
+  const start = endFadeStart01(c);
+  const t = Math.max(0, Math.min(1, (pageFraction - start) / (1 - start)));
+  return strength * (1 - Math.pow(1 - t, 1.5));
+}
+
+/** Panel/block tint amount at a page fraction (0 when the panel
+ *  carry-through is off or the fade is). */
+function endFadePanelAlphaAt(c: Config, pageFraction: number): number {
+  return c.bgEndFadePanels
+    ? endFadeAlphaAt(c, pageFraction) * END_FADE_PANEL_FACTOR
+    : 0;
+}
+
+/** The frame wash as a multi-stop gradient sampling the eased ramp,
+ *  so the gaps between panels deepen at the same rate the panels
+ *  themselves do. Empty when the fade is off. */
+function endFadeGradient(c: Config): string {
+  if (endFadeStrength01(c) <= 0) return "";
+  const start = endFadeStart01(c);
+  const color = endFadeColor(c);
+  const stops = [0, 0.35, 0.7, 1].map((t) => {
+    const pos = start + t * (1 - start);
+    const alpha = endFadeAlphaAt(c, pos);
+    return `${hexToRgba(color, alpha * 100)} ${round(pos * 100, 1)}%`;
+  });
+  return `linear-gradient(180deg,${stops.join(",")})`;
+}
+
+export interface EndFadePosition {
+  /** Estimated top and bottom of the section as fractions of the
+   *  whole description height. */
+  top: number;
+  bottom: number;
+}
+
+function estimateTextHeight(
+  text: string,
+  c: Config,
+  widthPx: number,
+  size: number = c.bodySize,
+): number {
+  if (!text.trim()) return 0;
+  const charsPerLine = Math.max(20, widthPx / (size * 0.5));
+  const paragraphs = text.split(/\n\s*\n/);
+  let lines = 0;
+  for (const para of paragraphs) {
+    const explicit = para.split("\n");
+    for (const line of explicit) {
+      lines += Math.max(1, Math.ceil(line.length / charsPerLine));
+    }
+  }
+  return lines * size * c.lineHeight + Math.max(0, paragraphs.length - 1) * c.paraGap;
+}
+
+function estimateBlockHeight(block: Block, c: Config, widthPx: number): number {
+  switch (block.type) {
+    case "collapsible":
+      return (
+        62 +
+        (block.startOpen
+          ? estimateTextHeight(block.body, c, widthPx - 32, block.textSize ?? c.bodySize) + 28
+          : 0)
+      );
+    case "warning":
+      return (
+        76 +
+        estimateTextHeight(block.body, c, widthPx - 36, block.textSize ?? c.bodySize) +
+        block.tiers.length * 36
+      );
+    case "callout":
+      return 48 + estimateTextHeight(block.body, c, widthPx - 32, block.textSize ?? c.bodySize);
+    case "chipRow":
+      return Math.ceil(Math.max(1, block.chips.length) / 3) * 40 + 16;
+    case "metaStrip":
+      return Math.ceil(Math.max(1, block.items.length) / 3) * 34 + 28;
+    case "sectionHeader":
+      return 72;
+    case "divider":
+      return block.spaceAbove + block.spaceBelow + 18;
+    case "image": {
+      const factor =
+        block.layout === "duo" || block.layout === "triptych"
+          ? 0.85
+          : block.layout === "strip"
+            ? 0.75
+            : 1;
+      return block.height * factor + (block.caption.trim() ? 34 : 0) + 32;
+    }
+    case "waxSeal":
+      return block.size + 32;
+  }
+}
+
+function estimateSectionHeight(c: Config, section: Section): number {
+  const ec: Config = { ...c, ...(section.style ?? {}) };
+  const frameWidth = (ec.fullWidth ? 720 : ec.maxWidth) - 2 * ec.paddingX;
+  const innerWidth = Math.max(
+    160,
+    frameWidth - (ec.sectionPanel ? 2 * ec.panelPadding : 0),
+  );
+  let height = ec.sectionPanel ? 2 * ec.panelPadding : 0;
+  if (section.heading.trim()) {
+    height +=
+      ec.headingSize * ec.headingLineHeight +
+      ec.headingMarginTop +
+      ec.headingMarginBottom +
+      12;
+  }
+  height += estimateTextHeight(section.body, ec, innerWidth);
+  for (const block of section.blocks ?? []) {
+    height += estimateBlockHeight(block, ec, innerWidth);
+  }
+  return Math.max(40, height);
+}
+
+/**
+ * Where each section sits down the page, as fractions of the total
+ * height, estimated from content length. The frame wash ramps by
+ * real page height; sampling the same ramp at these estimated
+ * positions keeps panels, blocks, and gaps in step even when
+ * sections are wildly unequal heights (the old index-based ramp
+ * tinted a short last section and a long one identically, and
+ * disagreed with the wash wherever heights varied). Banner, title,
+ * subtitle, and footer weights follow the load sequence, so moved
+ * frame pieces still land roughly where they render.
+ */
+export function endFadePositions(
+  c: Config,
+  sections: Section[],
+): EndFadePosition[] {
+  const matterHeight: Record<MatterKind, number> = {
+    banner: c.bannerUrl.trim()
+      ? c.bannerHeight + (c.captionText.trim() ? 52 : 22)
+      : 0,
+    title: c.titleText.trim()
+      ? c.titleSize * c.titleLineHeight + (c.subtitleText.trim() ? 6 : 22)
+      : 0,
+    subtitle: c.subtitleText.trim()
+      ? c.subtitleSize * c.subtitleLineHeight + 24
+      : 0,
+    footer: c.footerText.trim()
+      ? c.footerMarginTop + c.footerSize * c.footerLineHeight
+      : 0,
+  };
+  const sequence = loadSequence(c, sections.length);
+  const weights = sequence.map((item) =>
+    item.kind === "section"
+      ? estimateSectionHeight(c, sections[item.index]!)
+      : matterHeight[item.matter],
+  );
+  const gapWeight = c.divider === "none" ? c.sectionGap : c.sectionGap * 2 + 16;
+  let total = 2 * c.paddingY;
+  sequence.forEach((item, i) => {
+    const prev = sequence[i - 1];
+    if (prev?.kind === "section" && item.kind === "section") total += gapWeight;
+    total += weights[i]!;
+  });
+  const positions: EndFadePosition[] = sections.map(() => ({ top: 0, bottom: 1 }));
+  let cursor = c.paddingY;
+  sequence.forEach((item, i) => {
+    const prev = sequence[i - 1];
+    if (prev?.kind === "section" && item.kind === "section") cursor += gapWeight;
+    const height = weights[i]!;
+    if (item.kind === "section") {
+      positions[item.index] = {
+        top: total > 0 ? cursor / total : 0,
+        bottom: total > 0 ? (cursor + height) / total : 1,
+      };
+    }
+    cursor += height;
+  });
+  return positions;
+}
+
+/**
+ * A section's effective config with its surfaces tinted toward the
+ * fade color by `amount` (the panel alpha at the position this
+ * config represents). Panel and paper colors and the cycling
+ * accents take the full amount; headings, rules, ornaments, and
+ * text accents take a share of it, guarded so tinting never makes
+ * text harder to read against the tinted surface than it was
+ * untinted. Explicit per-section color overrides are left alone —
+ * a color set for one section was chosen for that section.
+ * Returns the config untouched when the fade or the panel
+ * carry-through is off.
+ */
+function endFadeTintConfig(
+  ec: Config,
+  amount: number,
+  overrides: SectionStyle = {},
+): Config {
+  if (!ec.bgEndFadePanels || amount <= 0) return ec;
+  const fade = endFadeColor(ec);
+  const tint = (hex: string, share = 1) => mixHex(hex, fade, amount * share);
+  // The surface text sits on, for the contrast guard: the tinted
+  // panel when there is one, else the frame color under the wash.
+  const surface = ec.sectionPanel
+    ? tint(ec.panelTexture === "paper" ? ec.panelPaperColor : ec.panelBgColor)
+    : mixHex(ec.bgColor1, fade, Math.min(1, amount / END_FADE_PANEL_FACTOR));
+  const untintedSurface = ec.sectionPanel
+    ? ec.panelTexture === "paper"
+      ? ec.panelPaperColor
+      : ec.panelBgColor
+    : ec.bgColor1;
+  // Decorative colors (rules, ornaments, dividers) may tint
+  // further than text: their floor is the large-text ratio, so
+  // they join the fade instead of staying their top-of-page hue.
+  const guarded = (hex: string, share: number, floor = 4.65): string => {
+    let candidate = tint(hex, share);
+    const before = contrastRatio(hex, surface);
+    const after = contrastRatio(candidate, surface);
+    if (before !== null && after !== null && after < before) {
+      candidate = hex;
+    }
+    // The tinted surface is darker (or redder) than the one the
+    // color was chosen against, so even an untinted accent can
+    // lose contrast down the page. Deepen or lighten the tinted
+    // color until it reads as well as it did before the fade —
+    // the fade should never create a readability warning the
+    // design did not already have.
+    // A small margin over the threshold: the surface here is an
+    // approximation of the rendered panel (opacity, texture
+    // gradients), and landing exactly on 4.5 measures under it.
+    const target = Math.min(
+      floor,
+      (contrastRatio(hex, untintedSurface) ?? floor) + 0.15,
+    );
+    if ((contrastRatio(candidate, surface) ?? 0) >= target) return candidate;
+    const toward =
+      (contrastRatio("#ffffff", surface) ?? 0) >=
+      (contrastRatio("#000000", surface) ?? 0)
+        ? "#ffffff"
+        : "#000000";
+    for (let step = 1; step <= 7; step++) {
+      const adjusted = mixHex(candidate, toward, step / 10);
+      if ((contrastRatio(adjusted, surface) ?? 0) >= target) return adjusted;
+    }
+    return mixHex(candidate, toward, 0.7);
+  };
+  const keep = <K extends keyof SectionStyle>(key: K, value: Config[K]): Config[K] =>
+    overrides[key] !== undefined ? ec[key] : value;
+  return {
+    ...ec,
+    panelBgColor: tint(ec.panelBgColor),
+    panelPaperColor: tint(ec.panelPaperColor),
+    panelBorderColor: keep("panelBorderColor", tint(ec.panelBorderColor, 0.9)),
+    panelTapeColor: keep("panelTapeColor", tint(ec.panelTapeColor, 0.7)),
+    accent1: tint(ec.accent1),
+    accent2: tint(ec.accent2),
+    accent3: tint(ec.accent3),
+    accent4: tint(ec.accent4),
+    headingColor: keep("headingColor", guarded(ec.headingColor, 0.85)),
+    headingShadowColor: keep("headingShadowColor", tint(ec.headingShadowColor, 0.7)),
+    ruleColor: keep("ruleColor", guarded(ec.ruleColor, 0.85, 3.15)),
+    ornamentColor: keep("ornamentColor", guarded(ec.ornamentColor, 0.85, 3.15)),
+    dividerColor: guarded(ec.dividerColor, 0.85, 3.15),
+    strongColor: keep("strongColor", guarded(ec.strongColor, 0.5)),
+    emColor: keep("emColor", guarded(ec.emColor, 0.5)),
+    linkColor: keep("linkColor", guarded(ec.linkColor, 0.5)),
+    blockquoteColor: keep("blockquoteColor", guarded(ec.blockquoteColor, 0.6)),
+    listMarkerColor: keep("listMarkerColor", guarded(ec.listMarkerColor, 0.6)),
+    dropCapColor: keep("dropCapColor", guarded(ec.dropCapColor, 0.6)),
+  };
+}
+
+/**
+ * The gradient layer that carries a section panel from its top
+ * tint to its bottom tint, laid over the panel surface. The
+ * surface itself is built from a config tinted at the section's
+ * top, so this layer only adds the difference between top and
+ * bottom — the panel's total tint at any height matches the ramp,
+ * and the bottom of one panel meets the top of the next with no
+ * step. Empty when there is nothing to add.
+ */
+function endFadePanelOverlay(
+  c: Config,
+  position: EndFadePosition,
+): string {
+  const top = endFadePanelAlphaAt(c, position.top);
+  const bottom = endFadePanelAlphaAt(c, position.bottom);
+  if (bottom <= 0.001) return "";
+  const fade = endFadeColor(c);
+  // Alpha that, over a surface already tinted `top`, lands at
+  // `bottom`: bottom = top + (1 - top) * overlay.
+  const overlayBottom =
+    top >= 1 ? 0 : Math.max(0, (bottom - top) / (1 - top));
+  if (overlayBottom <= 0.001) return "";
+  return `linear-gradient(180deg,${hexToRgba(fade, 0)},${hexToRgba(fade, overlayBottom * 100)})`;
 }
 
 function ruleHtml(c: Config, accent: string | null, margin: string): string {
@@ -2891,33 +3343,56 @@ export function blockPanelBg(c: Config, sectionIndex = 0): string {
   // is measured against the tint it actually lays over the frame.
   if (c.panelTexture === "glass")
     return mixHex(c.bgColor1, c.panelBgColor, Math.min(c.panelBgOpacity, 62) / 100);
-  // The other named surfaces read as solid panels even at low opacity.
-  if (c.panelTexture !== "none")
-    return mixHex(c.bgColor1, c.panelBgColor, Math.max(c.panelBgOpacity, 88) / 100);
+  // The other named surfaces are solid panels: panel opacity does not
+  // apply to them either (see panelSurface), so contrast is measured
+  // against the panel color itself, never a composite over the frame
+  // that would darken toward whatever sits behind the panel.
+  if (c.panelTexture !== "none") return c.panelBgColor;
   return mixHex(c.bgColor1, c.panelBgColor, c.panelBgOpacity / 100);
 }
 
 /**
- * Warm parchment surface for a letter panel: a soft warm gradient with a
- * faint center fold crease, two horizontal fold lines, and a vignette
- * darkening toward the edges. Derived from the paper color so one control
- * retints the whole sheet; dark ink on the default tone passes contrast
- * checks against blockPanelBg.
+ * Parchment surface for a letter panel: a soft gradient with a faint
+ * center fold crease, two horizontal fold lines, and a vignette
+ * darkening toward the edges. Every shade derives from the paper
+ * color itself (toward white for the light, toward black for the
+ * shade and edge) so the sheet stays the hue the Paper color control
+ * picked. The previous version mixed the shade 38% toward a fixed
+ * tan (#a97c46) and the edge 50% toward a fixed brown (#6e5228):
+ * in the wide editor preview the pale light/mid stops dominated and
+ * the letter read cream, but on Janitor's narrower, taller column
+ * the warm stop and brown vignette covered most of the sheet and
+ * the same letter posted brown. The first hue-faithful pass still
+ * shaded too deep (14% toward black, edge 30% toward black at 50%
+ * alpha): averaged over a tall phone-width sheet that is ~#dbcdab
+ * for the default #f1e0b8 — a tan sheet, not the chosen parchment,
+ * and it still read dark brown on Janitor. So the shading is now
+ * shallow (7% shade, edge 18% at 35% alpha starting further out)
+ * and the sheet averages within a few points of the picked color
+ * at any aspect ratio. The stack is fully opaque — panel opacity
+ * never applies to paper — and ends in a solid layer of the paper
+ * color inside the background shorthand itself, with panelSurface
+ * also laying background-color under it, so no host parsing quirk
+ * (reordered declarations, dropped longhand, stripped gradient
+ * layers) can composite the sheet over the frame behind it and
+ * darken it. Dark ink on the default tone passes contrast checks
+ * against blockPanelBg.
  */
 function paperBackground(c: Config): string {
   const base = c.panelPaperColor;
   const opacity = 100; // paper is opaque; panel opacity does not apply
-  const light = hexToRgba(mixHex(base, "#ffffff", 0.5), opacity);
+  const light = hexToRgba(mixHex(base, "#ffffff", 0.35), opacity);
   const mid = hexToRgba(base, opacity);
-  const warm = hexToRgba(mixHex(base, "#a97c46", 0.38), opacity);
-  const edge = hexToRgba(mixHex(base, "#6e5228", 0.5), Math.round(opacity * 0.75));
-  const creaseDark = "rgba(96,68,34,0.13)";
-  const creaseLight = "rgba(255,252,240,0.4)";
+  const warm = hexToRgba(mixHex(base, "#000000", 0.07), opacity);
+  const edge = hexToRgba(mixHex(base, "#000000", 0.18), 35);
+  const creaseDark = hexToRgba(mixHex(base, "#000000", 0.45), 10);
+  const creaseLight = "rgba(255,252,240,0.35)";
   return (
     `linear-gradient(90deg,transparent 49.1%,${creaseDark} 49.75%,${creaseLight} 50.25%,transparent 50.9%),` +
     `linear-gradient(180deg,transparent 32.9%,${creaseDark} 33.3%,${creaseLight} 33.7%,transparent 34.1%,transparent 65.9%,${creaseDark} 66.3%,${creaseLight} 66.7%,transparent 67.1%),` +
-    `radial-gradient(ellipse 108% 96% at 50% 44%,transparent 54%,${edge} 100%),` +
-    `linear-gradient(158deg,${light} 0%,${mid} 46%,${warm} 100%)`
+    `radial-gradient(ellipse 108% 96% at 50% 44%,transparent 62%,${edge} 100%),` +
+    `linear-gradient(158deg,${light} 0%,${mid} 46%,${warm} 100%),` +
+    `linear-gradient(${base},${base})`
   );
 }
 
@@ -3021,12 +3496,14 @@ function blockParagraphs(
   body: string,
   textSize: number | null,
   textColor: string | null,
+  textAlign: "left" | "center" | "right" | "justify" | null = null,
 ): string {
   if (!body.trim()) return "";
   const bc: Config = {
     ...c,
     bodySize: textSize ?? c.bodySize,
     bodyColor: textColor ?? c.bodyColor,
+    bodyAlign: textAlign ?? c.bodyAlign,
   };
   return (
     `<div style="font-family:${bc.bodyFont};font-size:${bc.bodySize}px;` +
@@ -3076,24 +3553,55 @@ function collapsibleHtml(block: CollapsibleBlock, c: Config, accent: string | nu
   const headerFont = redacted || ledger
     ? "'JetBrains Mono','Courier New',monospace"
     : c.headingFont;
-  const side = block.sideLabel.trim()
-    ? `<span style="margin-left:14px;min-width:0;${TEXT_WRAP}font-family:${c.bodyFont};` +
-      `font-size:${sideSize}px;font-weight:700;letter-spacing:2px;text-transform:uppercase;` +
-      `color:${effectiveSideColor};${labelChip}">${escapeHtml(block.sideLabel.trim())}</span>`
-    : "";
+  // Blocks saved before labelAlign existed have no field; anything that
+  // isn't an explicit center/right keeps the original left label.
+  const labelAlign =
+    block.labelAlign === "center" || block.labelAlign === "right"
+      ? block.labelAlign
+      : "left";
+  const sideText = block.sideLabel.trim();
+  const sideSpan = (margin: string): string =>
+    sideText
+      ? `<span style="${margin}min-width:0;${TEXT_WRAP}font-family:${c.bodyFont};` +
+        `font-size:${sideSize}px;font-weight:700;letter-spacing:2px;text-transform:uppercase;` +
+        `color:${effectiveSideColor};${labelChip}">${escapeHtml(sideText)}</span>`
+      : "";
+  const spacer = `<span style="flex:1;min-width:0;font-size:0;line-height:0;">&nbsp;</span>`;
+  const labelSpan =
+    `<span style="min-width:0;${labelAlign !== "left" ? `text-align:${labelAlign};` : ""}${TEXT_WRAP}` +
+    `font-family:${headerFont};font-size:${labelSize}px;` +
+    `font-weight:${c.headingWeight};font-style:${c.headingItalic && !redacted && !ledger ? "italic" : "normal"};` +
+    `letter-spacing:${redacted || ledger ? 1.5 : c.headingSpacing}px;` +
+    `${redacted || ledger ? "text-transform:uppercase;" : ""}color:${effectiveLabelColor};${labelChip}">` +
+    `${escapeHtml(block.label.trim() || "Details")}</span>`;
+  // Center balances a spacer against the side-label column so the label
+  // sits at the true middle of the header, side label or not. Right
+  // mirrors the row: side label at the left edge, label flush right.
+  const headerRow =
+    labelAlign === "center"
+      ? `${spacer}${labelSpan}` +
+        `<span style="flex:1;min-width:0;padding-left:14px;box-sizing:border-box;text-align:right;">` +
+        `${sideSpan("")}</span>`
+      : labelAlign === "right"
+        ? `${sideSpan("margin-right:14px;")}${spacer}${labelSpan}`
+        : `${labelSpan}${sideSpan("margin-left:14px;")}`;
   const group = block.group.trim() ? ` name="${escapeHtml(block.group.trim())}"` : "";
-  const body = blockParagraphs(c, block.body, block.textSize, block.textColor);
+  // Blocks saved before textAlign existed have no field; anything that
+  // isn't an explicit alignment inherits the section's body alignment.
+  const body = blockParagraphs(
+    c,
+    block.body,
+    block.textSize,
+    block.textColor,
+    block.textAlign && block.textAlign !== "inherit" ? block.textAlign : null,
+  );
   return (
     `<details${group}${block.startOpen ? " open" : ""}${blockDataAttr(block)} ` +
     `style="margin:16px 0;">` +
     `<summary style="cursor:pointer;list-style:none;display:flex;align-items:center;` +
     `justify-content:space-between;padding:12px 16px;box-sizing:border-box;` +
     `${summaryBg}${summaryBorder}border-radius:${c.panelRadius}px ${c.panelRadius}px 0 0;">` +
-    `<span style="min-width:0;${TEXT_WRAP}font-family:${headerFont};font-size:${labelSize}px;` +
-    `font-weight:${c.headingWeight};font-style:${c.headingItalic && !redacted && !ledger ? "italic" : "normal"};` +
-    `letter-spacing:${redacted || ledger ? 1.5 : c.headingSpacing}px;` +
-    `${redacted || ledger ? "text-transform:uppercase;" : ""}color:${effectiveLabelColor};${labelChip}">` +
-    `${escapeHtml(block.label.trim() || "Details")}</span>${side}</summary>` +
+    `${headerRow}</summary>` +
     `<div style="background:${panel};border:1px solid ${border};border-top:none;` +
     `border-radius:0 0 ${c.panelRadius}px ${c.panelRadius}px;padding:14px 16px;` +
     `box-sizing:border-box;">${body}</div></details>`
@@ -3576,38 +4084,130 @@ function imageHtml(block: ImageBlock, c: Config, accent: string | null, tiltFlip
 
 const WAX_SEAL_DEFAULT_COLOR = "#8e1f2f";
 
+/**
+ * Poured-wax outline: an ellipse whose radius wobbles
+ * a few percent around its rim, with one longer lobe low on the right
+ * where a drip ran before the wax set. Emitted as a clip-path over a
+ * strongly uneven border-radius, so the edge stays a hand-poured blob
+ * even if a host strips one of the two.
+ */
+function waxSealClip(): string {
+  // Fourteen control radii, smoothly interpolated so the outline
+  // curves between lobes instead of faceting like a bottle cap.
+  const control = [
+    0.96, 0.99, 0.97, 0.985, 0.96, 0.99, 1.05, 0.945, 0.97, 0.955,
+    0.985, 0.96, 0.98, 0.965,
+  ];
+  const samples = 48;
+  const points: string[] = [];
+  for (let i = 0; i < samples; i++) {
+    const pos = (i / samples) * control.length;
+    const base = Math.floor(pos);
+    const t = pos - base;
+    const smooth = t * t * (3 - 2 * t);
+    const a = control[base % control.length]!;
+    const b = control[(base + 1) % control.length]!;
+    const f = a + (b - a) * smooth;
+    const angle = (-90 + (i * 360) / samples) * (Math.PI / 180);
+    const x = Math.max(0.5, Math.min(99.5, 50 + 49 * f * Math.cos(angle)));
+    const y = Math.max(0.5, Math.min(99.5, 50 + 48.5 * f * Math.sin(angle)));
+    points.push(`${x.toFixed(1)}% ${y.toFixed(1)}%`);
+  }
+  return `polygon(${points.join(",")})`;
+}
+
+/** Glyph size for a seal: big in the stamped field, shrinking as the
+ *  stamped text grows so a monogram still fits inside the ring. */
+function waxSealGlyphSize(size: number, glyph: string): number {
+  const len = Math.max(1, [...glyph].length);
+  const share = len === 1 ? 0.42 : len === 2 ? 0.34 : len === 3 ? 0.27 : 0.21;
+  return Math.round(size * share);
+}
+
 function waxSealHtml(block: WaxSealBlock, c: Config): string {
   const wax = block.color ?? WAX_SEAL_DEFAULT_COLOR;
   const glyphColor = block.glyphColor ?? mixHex(wax, "#ffffff", 0.68);
+  const glyph = block.glyph.trim() || "❄";
   const size = Math.max(36, Math.min(120, Math.round(block.size)));
   const align =
     block.position === "bottom-right" ? "right" : "center";
   const margin =
     block.position === "top-center" ? "4px 0 14px 0" : "16px 0 4px 0";
-  const light = mixHex(wax, "#ffffff", 0.34);
-  const dark = mixHex(wax, "#000000", 0.42);
+  // Matte wax tones, all derived from the chosen color: a shallow
+  // light (the old sphere-bright radial read as a glossy button), a
+  // darker foot, and a stamped field that sits below the rim.
+  const light = mixHex(wax, "#ffffff", 0.2);
+  const dark = mixHex(wax, "#000000", 0.34);
+  const fieldTop = mixHex(wax, "#000000", 0.22);
+  const fieldMid = mixHex(wax, "#000000", 0.14);
+  const fieldFoot = mixHex(wax, "#ffffff", 0.05);
+  const ring = mixHex(wax, "#000000", 0.45);
+  // A poured puddle is wider than it is tall, and the stamp landed
+  // off-center: the rim runs thin at the top-left and thick where the
+  // wax pooled at the bottom-right.
+  const width = Math.round(size * 1.1);
+  const height = Math.round(size * 1.04);
+  const padTop = Math.round(size * 0.105);
+  const padRight = Math.round(size * 0.155);
+  const padBottom = Math.round(size * 0.175);
+  const padLeft = Math.round(size * 0.115);
+  const fieldHeight = height - padTop - padBottom;
+  const ringWidth = Math.max(1, Math.min(3, Math.round(size / 36)));
+  const emboss = Math.max(1, Math.round(size / 48));
+  const dot = Math.max(1.5, size * 0.035);
   const label = block.label.trim();
   const a11y = label
     ? ` role="img" aria-label="${escapeHtml(label)}"`
     : ` aria-hidden="true"`;
-  // Hand-poured edge (uneven border-radius), radial wax shading, an
-  // inset stamped ring, and a pressed-in glyph. All inline gradients and
-  // shadows — nothing on Janitor's disabled list.
+  // Layered so no single stripped property flattens it back to a dot:
+  // solid wax under the gradients, an uneven border-radius under the
+  // clip-path, a bordered stamped field inside the rim, and an
+  // embossed glyph (dark above, light below — pressed in, not printed
+  // on). No position/z-index/url()/svg — nothing on Janitor's list.
   return (
     `<div${blockDataAttr(block)} style="text-align:${align};margin:${margin};line-height:0;">` +
-    `<span${a11y} style="display:inline-block;width:${size}px;height:${size}px;` +
-    `border-radius:48% 52% 51% 49% / 52% 48% 53% 47%;` +
-    `background:radial-gradient(circle at 36% 30%,${light} 0%,${wax} 52%,${dark} 100%);` +
-    `box-shadow:inset 0 2px 5px rgba(255,255,255,0.35),inset 0 -6px 12px rgba(0,0,0,0.45),` +
-    `inset 0 0 0 ${Math.max(2, Math.round(size * 0.045))}px rgba(0,0,0,0.18),` +
-    `0 4px 10px rgba(0,0,0,0.35);` +
+    `<span${a11y} style="display:inline-block;vertical-align:middle;` +
+    `transform:rotate(-6deg);filter:drop-shadow(2px 4px 4px rgba(0,0,0,0.35));">` +
+    `<span aria-hidden="true" style="display:inline-block;box-sizing:border-box;` +
+    `width:${width}px;height:${height}px;` +
+    `padding:${padTop}px ${padRight}px ${padBottom}px ${padLeft}px;` +
+    `border-radius:57% 43% 54% 46% / 46% 56% 44% 54%;` +
+    `clip-path:${waxSealClip()};` +
+    `background:` +
+    `radial-gradient(circle at 17% 25%,rgba(255,255,255,0.12) 0 ${dot * 0.7}px,transparent ${dot + 1}px),` +
+    `radial-gradient(circle at 85% 31%,rgba(0,0,0,0.16) 0 ${dot * 0.7}px,transparent ${dot + 1}px),` +
+    `radial-gradient(circle at 24% 85%,rgba(255,255,255,0.1) 0 ${dot * 0.7}px,transparent ${dot + 1}px),` +
+    `linear-gradient(112deg,transparent 47%,rgba(0,0,0,0.16) 48.5%,rgba(255,255,255,0.12) 50%,transparent 52%) 82% 80%/36% 28% no-repeat,` +
+    `radial-gradient(ellipse 72% 40% at 30% 6%,rgba(255,255,255,0.34),transparent 62%),` +
+    `radial-gradient(ellipse 92% 56% at 50% 110%,rgba(0,0,0,0.42),transparent 64%),` +
+    `radial-gradient(circle at 38% 30%,${light} 0%,${wax} 56%,${dark} 100%),` +
+    `linear-gradient(${wax},${wax});` +
+    `background-color:${wax};` +
+    `box-shadow:inset 0 2px 3px rgba(255,255,255,0.32),` +
+    `inset 0 -4px 7px rgba(0,0,0,0.45),inset 3px 0 6px rgba(255,255,255,0.1),` +
+    `inset -4px 0 7px rgba(0,0,0,0.3),0 4px 10px rgba(0,0,0,0.35);">` +
+    `<span style="display:block;box-sizing:border-box;width:100%;height:100%;` +
+    `border-radius:49% 51% 52% 48% / 52% 49% 51% 48%;` +
+    `border:${ringWidth}px solid ${ring};` +
+    `background:` +
+    ([...glyph].length <= 2
+      ? `radial-gradient(circle at 15% 50%,${hexToRgba(glyphColor, 38)} 0 ${dot * 0.62}px,transparent ${dot * 0.62 + 1}px),` +
+        `radial-gradient(circle at 85% 50%,${hexToRgba(glyphColor, 38)} 0 ${dot * 0.62}px,transparent ${dot * 0.62 + 1}px),`
+      : "") +
+    `linear-gradient(180deg,${fieldTop} 0%,${fieldMid} 52%,${fieldFoot} 100%);` +
+    `background-color:${fieldMid};` +
+    `box-shadow:inset 0 ${Math.max(2, Math.round(size * 0.06))}px ${Math.max(3, Math.round(size * 0.1))}px rgba(0,0,0,0.38),` +
+    `inset 0 -2px 3px rgba(255,255,255,0.3),inset 0 0 0 2px rgba(0,0,0,0.22),` +
+    `inset 0 0 0 4px rgba(255,255,255,0.1),0 1px 1px rgba(255,255,255,0.22);` +
     `color:${glyphColor};font-family:${c.headingFont};` +
-    `font-size:${Math.round(size * 0.42)}px;font-weight:700;line-height:${size}px;` +
-    `text-align:center;text-shadow:0 1px 1px rgba(255,255,255,0.3),0 -1px 2px rgba(0,0,0,0.55);` +
-    `transform:rotate(-6deg);">${escapeHtml(block.glyph.trim() || "❄")}</span></div>`
+    `font-size:${waxSealGlyphSize(size, glyph)}px;font-weight:700;` +
+    `line-height:${fieldHeight - 2 * ringWidth}px;text-align:center;` +
+    `text-shadow:0 -${emboss}px ${emboss}px rgba(0,0,0,0.65),` +
+    `0 ${emboss}px ${emboss}px rgba(255,255,255,0.55),` +
+    `0 ${emboss + 1}px ${emboss + 2}px rgba(0,0,0,0.3);">` +
+    `${escapeHtml(glyph)}</span></span></span></div>`
   );
 }
-
 function blockHtml(block: Block, c: Config, accent: string | null, tiltFlip = false, sectionIndex = 0): string {
   switch (block.type) {
     case "collapsible":
@@ -3738,12 +4338,16 @@ export function globalContrastWarnings(
   const sections = sanitizeSections(rawSections);
   const warnings: string[] = [];
   const frameBg = c.bgColor1;
+  // The footer renders at the bottom of the description, where the
+  // end fade is at full strength, so its contrast is measured
+  // against the faded frame color rather than the top-of-page one.
+  const footerBg = mixHex(frameBg, endFadeColor(c), endFadeAlphaAt(c, 1));
 
   // Frame-rendered fields.
   contrastWarning(warnings, "Title text", c.titleEffect === "foil" ? c.titleEffectColor : c.titleColor, frameBg, c.titleSize, c.titleWeight, "frame background");
   contrastWarning(warnings, "Subtitle text", c.subtitleColor, frameBg, c.subtitleSize, c.subtitleWeight, "frame background");
   contrastWarning(warnings, "Caption text", c.captionColor, frameBg, c.captionSize, c.captionWeight, "frame background");
-  contrastWarning(warnings, "Footer text", c.footerColor, frameBg, c.footerSize, c.footerWeight, "frame background");
+  contrastWarning(warnings, "Footer text", c.footerColor, footerBg, c.footerSize, c.footerWeight, "frame background");
 
   // Bold/italic/link markup inside subtitle/caption/footer renders on
   // the frame, not the section panel, so check those occurrences too.
@@ -3873,12 +4477,19 @@ export function globalContrastWarnings(
   const effectiveSections = sections.length
     ? sections
     : [{ heading: "", body: "" } satisfies Section];
+  const fadePositions = endFadePositions(c, effectiveSections);
   for (const field of fields) {
     const seen = new Set<string>();
     effectiveSections.forEach((section, idx) => {
       const overrides = section.style ?? {};
-      const ec: Config = { ...c, ...overrides };
-      const accent = c.perSectionAccent ? c[ACCENTS[idx % ACCENTS.length]!] : null;
+      const position = fadePositions[idx]!;
+      const mid = (position.top + position.bottom) / 2;
+      const ec: Config = endFadeTintConfig(
+        { ...c, ...overrides },
+        endFadePanelAlphaAt(c, mid),
+        overrides,
+      );
+      const accent = c.perSectionAccent ? ec[ACCENTS[idx % ACCENTS.length]!] : null;
       const dropHere =
         overrides.dropCap !== undefined
           ? overrides.dropCap !== "none"
@@ -3886,14 +4497,18 @@ export function globalContrastWarnings(
       const result = field.check(ec, overrides, accent, dropHere);
       if (!result) return;
       const panelOverridden = panelKeys.some((key) => overrides[key] !== undefined);
-      const bg = ec.sectionPanel ? blockPanelBg(ec, idx) : frameBg;
+      const bg = ec.sectionPanel
+        ? blockPanelBg(ec, idx)
+        : mixHex(frameBg, endFadeColor(c), endFadeAlphaAt(c, mid));
       const backgroundLabel = ec.sectionPanel
         ? "section panel background"
         : "frame background";
       // Cycled panel colors differ per section, so those warnings are
-      // per-section even when the text field itself is global.
+      // per-section even when the text field itself is global. The
+      // end-fade panel tint differs per section the same way.
+      const fadeTinted = endFadePanelAlphaAt(c, position.bottom) > 0;
       const isGlobal =
-        result.isGlobal && !panelOverridden && !ec.panelCycleColors;
+        result.isGlobal && !panelOverridden && !ec.panelCycleColors && !fadeTinted;
       const label = isGlobal
         ? field.globalLabel
         : `Section ${idx + 1} ${field.sectionLabel}`;
@@ -3931,13 +4546,35 @@ export function singleBlockWarnings(
   rawBlock: Block,
   sectionAccent: string | null = null,
   sectionIndex = 0,
+  sectionCount = 0,
+  fadePosition?: EndFadePosition,
 ): string[] {
-  const c: Config = { ...sanitizeConfig(rawConfig), ...(section.style ?? {}) };
+  const base = sanitizeConfig(rawConfig);
+  // Where this section sits in the fade: the caller's estimated
+  // position when it has the whole document, else the section's
+  // share of the section count.
+  const mid = fadePosition
+    ? (fadePosition.top + fadePosition.bottom) / 2
+    : sectionCount > 1
+      ? sectionIndex / (sectionCount - 1)
+      : sectionCount === 1
+        ? 1
+        : 0;
+  const amount = endFadePanelAlphaAt(base, mid);
+  const c: Config = endFadeTintConfig(
+    { ...base, ...(section.style ?? {}) },
+    amount,
+    section.style ?? {},
+  );
   const block = sanitizeBlock(rawBlock) ?? rawBlock;
   const warnings: string[] = [];
   const panel = blockPanelBg(c, sectionIndex);
   const sectionBg = blockSectionBg(c, sectionIndex);
-  const accent = blockAccent(c, sectionAccent, null);
+  const tintedAccent =
+    sectionAccent !== null && amount > 0
+      ? mixHex(sectionAccent, endFadeColor(base), amount)
+      : sectionAccent;
+  const accent = blockAccent(c, tintedAccent, null);
 
   switch (block.type) {
     case "collapsible": {
@@ -3953,7 +4590,7 @@ export function singleBlockWarnings(
       contrastWarning(
         warnings,
         "Collapsible side label",
-        blockAccent(c, sectionAccent, block.accentColor),
+        blockAccent(c, tintedAccent, block.accentColor),
         blockPanel,
         Math.max(12, bodySize - 3),
         700,
@@ -3962,7 +4599,7 @@ export function singleBlockWarnings(
     }
     case "chipRow": {
       const size = block.textSize ?? Math.max(12, c.bodySize - 2);
-      const accentColor = blockAccent(c, sectionAccent, block.accentColor);
+      const accentColor = blockAccent(c, tintedAccent, block.accentColor);
       tinyWarning(warnings, "Chip text", size);
       if (block.chips.some((chip) => chip.variant === "plain")) {
         contrastWarning(warnings, "Plain chip text", block.textColor ?? c.bodyColor, panel, size, 600);
@@ -3979,7 +4616,7 @@ export function singleBlockWarnings(
     }
     case "sectionHeader": {
       const titleSize = block.titleSize ?? c.headingSize;
-      const accentColor = blockAccent(c, sectionAccent, block.accentColor);
+      const accentColor = blockAccent(c, tintedAccent, block.accentColor);
       tinyWarning(warnings, "Section header title", titleSize);
       contrastWarning(warnings, "Section header title", block.titleColor ?? c.headingColor, sectionBg, titleSize, c.headingWeight);
       if (block.eyebrow.trim()) {
@@ -4043,7 +4680,7 @@ export function singleBlockWarnings(
         contrastWarning(
           warnings,
           "Callout speaker/date",
-          blockAccent(c, sectionAccent, block.accentColor),
+          blockAccent(c, tintedAccent, block.accentColor),
           block.kind === "quote" ? sectionBg : blockPanel,
           Math.max(12, bodySize - 3),
           700,
@@ -4058,7 +4695,7 @@ export function singleBlockWarnings(
       contrastWarning(
         warnings,
         "Metadata strip labels",
-        blockAccent(c, sectionAccent, block.accentColor),
+        blockAccent(c, tintedAccent, block.accentColor),
         sectionBg,
         size,
         700,
@@ -4117,12 +4754,14 @@ export function singleBlockWarnings(
       }
       const wax = block.color ?? WAX_SEAL_DEFAULT_COLOR;
       const glyphColor = block.glyphColor ?? mixHex(wax, "#ffffff", 0.68);
+      // The glyph sits in the stamped field, a shade below the wax
+      // rim, so that field tone is what its contrast is measured on.
       contrastWarning(
         warnings,
         "Wax seal glyph",
         glyphColor,
-        wax,
-        Math.round(block.size * 0.42),
+        mixHex(wax, "#000000", 0.14),
+        waxSealGlyphSize(block.size, block.glyph.trim() || "❄"),
         700,
         "wax color",
       );
@@ -4135,13 +4774,14 @@ export function singleBlockWarnings(
 export function blockWarnings(rawConfig: Config, sections: Section[]): string[] {
   const warnings: string[] = [];
   const openGroups = new Map<string, number>();
+  const fadePositions = endFadePositions(sanitizeConfig(rawConfig), sections);
   sections.forEach((section, sectionIndex) => {
     (section.blocks ?? []).forEach((block, blockIndex) => {
       const prefix = `Section ${sectionIndex + 1}, block ${blockIndex + 1} (${BLOCK_LABELS[block.type]})`;
       const accent = rawConfig.perSectionAccent
         ? rawConfig[ACCENTS[sectionIndex % ACCENTS.length]!]
         : null;
-      for (const warning of singleBlockWarnings(rawConfig, section, block, accent, sectionIndex)) {
+      for (const warning of singleBlockWarnings(rawConfig, section, block, accent, sectionIndex, sections.length, fadePositions[sectionIndex])) {
         warnings.push(`${prefix}: ${warning}`);
       }
       if (block.type === "collapsible" && block.group.trim() && block.startOpen) {
@@ -4309,11 +4949,16 @@ function panelSurface(
   const baseSolid = ec.panelCycleColors
     ? cycle[sectionIndex % cycle.length]!
     : ec.panelBgColor;
-  const opacity = ec.panelCycleColors
-    ? Math.max(ec.panelBgOpacity, 92)
-    : ec.panelTexture === "none"
+  // Named surfaces (and color cycling) are solid panels: they export
+  // opaque whatever the panel opacity slider says, so a low slider
+  // value left over from a flat-panel design can never composite the
+  // surface over the frame behind it and darken it on the host.
+  // Glass is the one translucent surface (its case caps alpha
+  // itself); a flat "none" panel keeps the slider exactly.
+  const opacity =
+    ec.panelTexture === "none" && !ec.panelCycleColors
       ? ec.panelBgOpacity
-      : Math.max(ec.panelBgOpacity, 88);
+      : 100;
   const base = hexToRgba(baseSolid, opacity);
   const ring = accent ?? ec.panelBorderColor;
   const plain = { background: base, extra: "", shadow: "", dashed: false };
@@ -4353,7 +4998,16 @@ function panelSurface(
           "7px 9px 0 rgba(0,0,0,0.28)",
       };
     case "paper":
-      return { ...plain, background: paperBackground(ec) };
+      // Solid paper color under the gradient layers (extra lands after
+      // the background shorthand in the style, so it is not reset by
+      // it): if Janitor strips or reorders the texture layers, the
+      // letter still sits on the exact parchment color chosen here
+      // instead of whatever shows through from the frame behind it.
+      return {
+        ...plain,
+        background: paperBackground(ec),
+        extra: `background-color:${ec.panelPaperColor};`,
+      };
     case "scanlines":
       return {
         ...plain,
@@ -4860,26 +5514,61 @@ export function generateHtml(rawConfig: Config, sections: Section[]): string {
     const fade = c.bannerFade
       ? "-webkit-mask-image:linear-gradient(180deg,#000 62%,transparent 100%);mask-image:linear-gradient(180deg,#000 62%,transparent 100%);"
       : "";
+    // "whole" fit: width:auto with max-width:100% and height:auto
+    // lets the image keep its own aspect ratio, capped by both the
+    // column width and max-height at the chosen banner height. In
+    // a narrow column — Janitor on a phone — the banner simply
+    // gets shorter instead of cropping its sides, so text baked
+    // into the image edges survives. In a wide column the
+    // max-height cap wins instead: the banner's width shrinks
+    // below the column width (a 16:9 banner capped at 220px tall
+    // renders ~391px wide however wide the column is). That
+    // leftover space is why alignment matters — width:100% would
+    // stretch the box to the full column and leave the auto side
+    // margins nothing to distribute, so the image hugged the left
+    // edge of the posted page; width:auto leaves real leftover
+    // space for bannerAlign's auto margins (center by default) to
+    // place it where the user chose. When the banner does fill
+    // the column the margins compute to zero, so narrow columns
+    // are unchanged. No object-fit here: with a clamped height it
+    // would crop the very edges "whole" exists to keep. The
+    // "cover" fit is the opposite trade — full column width at a
+    // fixed height, object-fit:cover cropping the sides whenever
+    // the column is narrower than bannerHeight × the image's
+    // aspect ratio. If a host strips max-height, "whole" degrades
+    // to the full uncropped image; if it strips margins, the
+    // banner falls back to the left, never cropped.
+    const bannerSizing =
+      c.bannerFit === "cover"
+        ? `width:100%;height:${c.bannerHeight}px;object-fit:cover;object-position:${c.bannerPosition};`
+        : `width:auto;max-width:100%;height:auto;max-height:${c.bannerHeight}px;`;
+    const bannerBottom = c.captionText.trim() ? 8 : 22;
+    const bannerMargin =
+      c.bannerAlign === "left"
+        ? `0 0 ${bannerBottom}px 0`
+        : c.bannerAlign === "right"
+          ? `0 0 ${bannerBottom}px auto`
+          : `0 auto ${bannerBottom}px auto`;
     bannerHtml +=
-      `<img src="${escapeHtml(c.bannerUrl.trim())}" alt="" style="display:block;width:100%;` +
-      `height:${c.bannerHeight}px;object-fit:cover;object-position:${c.bannerPosition};border-radius:${c.bannerRadius}px;` +
-      `opacity:${round(c.bannerOpacity / 100)};margin:0 0 ${c.captionText.trim() ? 8 : 22}px 0;${fade}${imageFilterCss(c.bannerFilter)}">`;
+      `<img src="${escapeHtml(c.bannerUrl.trim())}" alt="" style="display:block;` +
+      `${bannerSizing}border-radius:${c.bannerRadius}px;` +
+      `opacity:${round(c.bannerOpacity / 100)};margin:${bannerMargin};${fade}${imageFilterCss(c.bannerFilter)}">`;
     if (c.captionText.trim()) {
-      bannerHtml += `<div style="${TEXT_WRAP}font-family:${c.captionFont};text-align:${c.captionAlign};font-size:${c.captionSize}px;font-weight:${c.captionWeight};letter-spacing:${c.captionSpacing}px;text-transform:${c.captionTransform};line-height:${c.captionLineHeight};color:${c.captionColor};font-style:${c.captionItalic ? "italic" : "normal"};margin:0 0 22px 0;">${inlineHtml(c.captionText.trim(), c)}</div>`;
+      bannerHtml += `<div data-jce-matter="caption" style="${TEXT_WRAP}font-family:${c.captionFont};text-align:${c.captionAlign};font-size:${c.captionSize}px;font-weight:${c.captionWeight};letter-spacing:${c.captionSpacing}px;text-transform:${c.captionTransform};line-height:${c.captionLineHeight};color:${c.captionColor};font-style:${c.captionItalic ? "italic" : "normal"};margin:0 0 22px 0;">${inlineHtml(c.captionText.trim(), c)}</div>`;
     }
   }
 
   let titleHtml = "";
   if (c.titleText.trim()) {
     titleHtml +=
-      `<div style="${TEXT_WRAP}font-family:${c.titleFont};font-size:${c.titleSize}px;font-weight:${c.titleWeight};font-style:${c.titleItalic ? "italic" : "normal"};color:${c.titleColor};` +
+      `<div data-jce-matter="title" style="${TEXT_WRAP}font-family:${c.titleFont};font-size:${c.titleSize}px;font-weight:${c.titleWeight};font-style:${c.titleItalic ? "italic" : "normal"};color:${c.titleColor};` +
       `text-align:${c.titleAlign};letter-spacing:${c.titleSpacing}px;text-transform:${c.titleTransform};` +
       `line-height:${c.titleLineHeight};margin:0 0 ${c.subtitleText.trim() ? 6 : 22}px 0;` +
       `${textEffectCss(c.titleEffect, c.titleEffectColor)}">${escapeHtml(c.titleText.trim())}</div>`;
   }
   let subtitleHtml = "";
   if (c.subtitleText.trim()) {
-    subtitleHtml += `<div style="${TEXT_WRAP}font-family:${c.subtitleFont};text-align:${c.subtitleAlign};font-size:${c.subtitleSize}px;font-weight:${c.subtitleWeight};letter-spacing:${c.subtitleSpacing}px;text-transform:${c.subtitleTransform};line-height:${c.subtitleLineHeight};color:${c.subtitleColor};font-style:${c.subtitleItalic ? "italic" : "normal"};margin:0 0 24px 0;">${inlineHtml(c.subtitleText.trim(), c)}</div>`;
+    subtitleHtml += `<div data-jce-matter="subtitle" style="${TEXT_WRAP}font-family:${c.subtitleFont};text-align:${c.subtitleAlign};font-size:${c.subtitleSize}px;font-weight:${c.subtitleWeight};letter-spacing:${c.subtitleSpacing}px;text-transform:${c.subtitleTransform};line-height:${c.subtitleLineHeight};color:${c.subtitleColor};font-style:${c.subtitleItalic ? "italic" : "normal"};margin:0 0 24px 0;">${inlineHtml(c.subtitleText.trim(), c)}</div>`;
   }
 
   let polaroidCount = 0;
@@ -4890,17 +5579,36 @@ export function generateHtml(rawConfig: Config, sections: Section[]): string {
         : false;
     return blockHtml(b, ec, accent, flip, sectionIndex);
   };
-  const sectionHtml = sanitizeSections(sections).map((section, idx) => {
+  const cleanSections = sanitizeSections(sections);
+  const fadePositions = endFadePositions(c, cleanSections);
+  const sectionHtml = cleanSections.map((section, idx) => {
     const overrides = section.style ?? {};
     // Effective config for this section: global values with this section's
     // overrides on top. Missing override keys inherit the global value.
-    const ec: Config = { ...c, ...overrides };
-    const accent = c.perSectionAccent ? c[ACCENTS[idx % ACCENTS.length]!] : null;
+    // The end fade tints it at two depths: the section's top (heading,
+    // panel surface) and its middle (body accents, blocks), with a
+    // gradient layer carrying the panel from top tint to bottom tint,
+    // so the whole section sits on the same ramp as the frame wash.
+    const position = fadePositions[idx]!;
+    const mid = (position.top + position.bottom) / 2;
+    const baseEc: Config = { ...c, ...overrides };
+    const ec: Config = endFadeTintConfig(
+      baseEc,
+      endFadePanelAlphaAt(c, position.top),
+      overrides,
+    );
+    const ecMid: Config = endFadeTintConfig(
+      baseEc,
+      endFadePanelAlphaAt(c, mid),
+      overrides,
+    );
+    const accent = c.perSectionAccent ? ec[ACCENTS[idx % ACCENTS.length]!] : null;
+    const accentMid = c.perSectionAccent ? ecMid[ACCENTS[idx % ACCENTS.length]!] : null;
     const dropHere =
       overrides.dropCap !== undefined
         ? overrides.dropCap !== "none"
         : c.dropCap === "each" || (c.dropCap === "first" && idx === 0);
-    const body = paragraphsHtml(ec, section.body, dropHere, true);
+    const body = paragraphsHtml(ecMid, section.body, dropHere, true);
     // Body text style rides on a wrapper so per-section font/size/color/
     // alignment apply to this section only, in preview and export alike.
     const bodyWrap =
@@ -4910,11 +5618,11 @@ export function generateHtml(rawConfig: Config, sections: Section[]): string {
       `text-align:${ec.bodyAlign};letter-spacing:${ec.bodyLetterSpacing}px;${TEXT_WRAP}">${body}</div>`;
     const blocksBefore = (section.blocks ?? [])
       .filter((b) => b.placement === "before")
-      .map((b) => renderBlock(b, ec, accent, idx))
+      .map((b) => renderBlock(b, ecMid, accentMid, idx))
       .join("");
     const blocksAfter = (section.blocks ?? [])
       .filter((b) => b.placement === "after")
-      .map((b) => renderBlock(b, ec, accent, idx))
+      .map((b) => renderBlock(b, ecMid, accentMid, idx))
       .join("");
     let block: string;
     if (c.detailsMode) {
@@ -4959,7 +5667,20 @@ export function generateHtml(rawConfig: Config, sections: Section[]): string {
         );
       }
       if (panelShadows.length) panelFrame += `box-shadow:${panelShadows.join(",")};`;
-      const background = surface.background;
+      const overlay = endFadePanelOverlay(c, position);
+      let surfaceExtra = surface.extra;
+      if (overlay) {
+        // The overlay becomes the first background layer; prepend a
+        // matching entry to each sizing list the surface declares so
+        // its own layers keep their sizes, positions, and repeats.
+        surfaceExtra = surfaceExtra
+          .replace("background-size:", "background-size:100% 100%,")
+          .replace("background-position:", "background-position:0 0,")
+          .replace("background-repeat:", "background-repeat:no-repeat,");
+      }
+      const background = overlay
+        ? `${overlay},${surface.background}`
+        : surface.background;
       // Torn/clipped panels keep a minimum padding so the deckled edge
       // never eats into the letter text.
       const padding =
@@ -4971,12 +5692,17 @@ export function generateHtml(rawConfig: Config, sections: Section[]): string {
       // Panel settings ride along in a data attribute (like blocks) so
       // exported HTML brought back through In / Out restores the paper,
       // tilt, and closing exactly; the visible markup stands on its own
-      // if Janitor strips the attribute.
+      // if Janitor strips the attribute. Overrides spread first, then
+      // the panel fields explicitly. Colors come from baseEc — the
+      // untinted config — not ec/ecMid: the end fade tints at render
+      // time, so storing tinted colors would tint them a second time
+      // on re-import with End Fade still active.
       const panelData = dataAttr("data-jce-panel", {
+        ...overrides,
         sectionPanel: true,
         panelTexture: ec.panelTexture,
-        panelPaperColor: ec.panelPaperColor,
-        panelBgColor: ec.panelBgColor,
+        panelPaperColor: baseEc.panelPaperColor,
+        panelBgColor: baseEc.panelBgColor,
         panelBgOpacity: ec.panelBgOpacity,
         panelPadding: ec.panelPadding,
         panelShape: ec.panelShape,
@@ -4987,17 +5713,16 @@ export function generateHtml(rawConfig: Config, sections: Section[]): string {
         panelTapeColor: ec.panelTapeColor,
         panelBorderWidth: ec.panelBorderWidth,
         panelBorderStyle: ec.panelBorderStyle,
-        panelBorderColor: ec.panelBorderColor,
+        panelBorderColor: baseEc.panelBorderColor,
         panelBorderOpacity: ec.panelBorderOpacity,
         closingAlign: ec.closingAlign,
         closingItalic: ec.closingItalic,
         closingCount: ec.closingCount,
-        ...overrides,
       });
       const tape = ec.panelTape ? tapeHtml(ec.panelTapeColor, padding) : "";
       block =
         `<div${panelData} style="background:${background};` +
-        `padding:${padding}px;box-sizing:border-box;${panelFrame}${surface.extra}">${tape}${block}</div>`;
+        `padding:${padding}px;box-sizing:border-box;${panelFrame}${surfaceExtra}">${tape}${block}</div>`;
       // Wrapper carries the tilt and the drop shadow: a shadow on the
       // clipped panel itself would be clipped away with the corners,
       // while drop-shadow on the wrapper follows the deckled shape.
@@ -5019,6 +5744,22 @@ export function generateHtml(rawConfig: Config, sections: Section[]): string {
 
   let footerHtml = "";
   if (c.footerText.trim()) {
+    // The footer sits in the deep end of the end fade; its divider
+    // and text tint with it (guarded, so the text never gets harder
+    // to read against the faded frame).
+    const footerEc = endFadeTintConfig(c, endFadePanelAlphaAt(c, 1));
+    const footerFade = endFadeColor(c);
+    const footerBg = mixHex(c.bgColor1, footerFade, endFadeAlphaAt(c, 1));
+    const footerCandidate = mixHex(
+      c.footerColor,
+      footerFade,
+      endFadePanelAlphaAt(c, 1) * 0.5,
+    );
+    const footerColor =
+      (contrastRatio(footerCandidate, footerBg) ?? 0) >=
+      (contrastRatio(c.footerColor, footerBg) ?? 0)
+        ? footerCandidate
+        : c.footerColor;
     // footerMarginTop is the total space above the footer line. With a
     // divider, the divider sits centered in that space (its own height
     // counted), so turning the divider on doesn't push the footer down.
@@ -5028,10 +5769,10 @@ export function generateHtml(rawConfig: Config, sections: Section[]): string {
         c.footerDivider === "ornament" ? c.dividerOrnamentSize : c.dividerWidth;
       const slack = Math.max(0, c.footerMarginTop - dividerHeight);
       const above = Math.floor(slack / 2);
-      footerHtml += dividerHtml(c, c.footerDivider, above, slack - above);
+      footerHtml += dividerHtml(footerEc, c.footerDivider, above, slack - above);
       footerTopMargin = 0;
     }
-    footerHtml += `<div style="${TEXT_WRAP}font-family:${c.footerFont};text-align:${c.footerAlign};font-size:${c.footerSize}px;font-weight:${c.footerWeight};letter-spacing:${c.footerSpacing}px;text-transform:${c.footerTransform};line-height:${c.footerLineHeight};color:${c.footerColor};font-style:${c.footerItalic ? "italic" : "normal"};margin:${footerTopMargin}px 0 0 0;">${inlineHtml(c.footerText.trim(), c)}</div>`;
+    footerHtml += `<div data-jce-matter="footer" data-jce-footer-divider="${c.footerDivider}" data-jce-footer-margin="${c.footerMarginTop}" style="${TEXT_WRAP}font-family:${c.footerFont};text-align:${c.footerAlign};font-size:${c.footerSize}px;font-weight:${c.footerWeight};letter-spacing:${c.footerSpacing}px;text-transform:${c.footerTransform};line-height:${c.footerLineHeight};color:${footerColor};font-style:${c.footerItalic ? "italic" : "normal"};margin:${footerTopMargin}px 0 0 0;">${inlineHtml(c.footerText.trim(), c)}</div>`;
   }
 
   // Interleave frame pieces and sections in load order. Between two
@@ -5053,7 +5794,15 @@ export function generateHtml(rawConfig: Config, sections: Section[]): string {
     const prev = sequence[i - 1];
     if (prev) {
       if (prev.kind === "section" && item.kind === "section") {
-        inner += c.divider === "none" ? gapHtml : dividerHtml(c);
+        inner +=
+          c.divider === "none"
+            ? gapHtml
+            : dividerHtml(
+                endFadeTintConfig(
+                  c,
+                  endFadePanelAlphaAt(c, fadePositions[prev.index]!.bottom),
+                ),
+              );
       } else if (
         prev.kind === "section" &&
         item.kind === "matter" &&
@@ -5106,7 +5855,7 @@ export function contrastRatio(fg: string, bg: string): number | null {
 
 const COLOR_FIELDS = [
   "borderColor", "outlineColor", "shadowColor", "bgColor1", "bgColor2",
-  "bgColor3", "textureColor", "titleColor", "subtitleColor", "headingColor",
+  "bgColor3", "bgEndFadeColor", "textureColor", "titleColor", "subtitleColor", "headingColor",
   "ruleColor", "ornamentColor", "headingShadowColor", "bodyColor",
   "strongColor", "emColor", "linkColor", "blockquoteColor", "listMarkerColor", "dropCapColor", "panelBgColor", "panelPaperColor",
   "panelBorderColor", "accent1", "accent2", "accent3", "accent4",
@@ -5142,6 +5891,8 @@ const ENUM_FIELDS: Record<string, string[]> = {
   closingAlign: ["none", "right", "center"],
   panelBorderStyle: ["solid", "double", "dashed", "dotted", "groove", "ridge", "inset", "outset"],
   divider: ["none", "rule", "ornament", "fade", "hazard", "iron", "taskbar", "bulbs", "scallop"],
+  bannerFit: ["whole", "cover"],
+  bannerAlign: ["left", "center", "right"],
   bannerPosition: ["center", "top", "bottom"],
   captionAlign: ["left", "center", "right", "justify"],
   captionTransform: ["none", "uppercase", "lowercase", "capitalize"],
@@ -5252,6 +6003,14 @@ export function sanitizeConfig(input: Partial<Config>): Config {
     out[field] = sanitizeFont(out[field], defaults[field] as string);
   }
   out.panelRotation = Math.max(-2, Math.min(2, Number(out.panelRotation) || 0));
+  out.bgEndFadeStrength = Math.max(
+    0,
+    Math.min(100, Number(out.bgEndFadeStrength) || 0),
+  );
+  out.bgEndFadeStart = Math.max(
+    0,
+    Math.min(95, Number(out.bgEndFadeStart) || 0),
+  );
   // The slider runs 0-64, but a design seeded from a larger sectionGap
   // keeps its exact spacing until the slider is touched.
   out.footerMarginTop = Math.max(
@@ -5335,6 +6094,8 @@ export function sanitizeBlock(input: unknown, index = 0): Block | null {
         sideLabel: str(raw.sideLabel, 40, d.sideLabel),
         body: str(raw.body, 20000, d.body),
         variant: oneOf(raw.variant, ["plain", "hazard", "accent", "redacted", "ledger"] as const, d.variant),
+        labelAlign: oneOf(raw.labelAlign, ["left", "center", "right"] as const, d.labelAlign),
+        textAlign: oneOf(raw.textAlign, ["inherit", "left", "center", "right", "justify"] as const, d.textAlign),
         startOpen: bool(raw.startOpen, d.startOpen),
         group: str(raw.group, 80, d.group),
         accentColor: colorOrNull(raw.accentColor),

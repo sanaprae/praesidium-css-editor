@@ -311,12 +311,36 @@ function CollapsibleFields({
         placeholder="e.g. OPEN or READ"
         onChange={(v) => set("sideLabel", v)}
       />
+      <SelectField
+        label="Label alignment"
+        ariaLabel={`${ctx.prefix} label alignment`}
+        value={block.labelAlign ?? "left"}
+        options={[
+          { label: "Left", value: "left" },
+          { label: "Center", value: "center" },
+          { label: "Right", value: "right" },
+        ]}
+        onChange={(v) => set("labelAlign", v as CollapsibleBlock["labelAlign"])}
+      />
       <BlockTextArea
         label="Body text"
         aria={`${ctx.prefix} body text`}
         value={block.body}
         placeholder="The text revealed when opened. Blank line = new paragraph."
         onChange={(v) => set("body", v)}
+      />
+      <SelectField
+        label="Body text alignment"
+        ariaLabel={`${ctx.prefix} body text alignment`}
+        value={block.textAlign ?? "inherit"}
+        options={[
+          { label: "Inherit section", value: "inherit" },
+          { label: "Left", value: "left" },
+          { label: "Center", value: "center" },
+          { label: "Right", value: "right" },
+          { label: "Justified", value: "justify" },
+        ]}
+        onChange={(v) => set("textAlign", v as CollapsibleBlock["textAlign"])}
       />
       <SelectField
         label="Variant"
@@ -1021,8 +1045,10 @@ function WaxSealFields({
   return (
     <>
       <Note>
-        A stamped wax seal to close a letter section. It sits after the
-        body by default — pair it with a paper panel, a slight tilt, and a
+        A hand-poured wax seal to close a letter section — uneven
+        puddle edge with a drip, a stamped ring pressed in off-center,
+        and your letter embossed in the middle. It sits after the body
+        by default — pair it with a paper panel, a slight tilt, and a
         right-aligned closing in the section's style overrides.
       </Note>
       <TextField
@@ -1045,7 +1071,7 @@ function WaxSealFields({
       />
       <Slider label="Seal size" ariaLabel={`${ctx.prefix} seal size`} value={block.size} min={36} max={120} step={2} unit="px" onChange={(v) => set("size", v)} />
       <NullableColor label="Wax color" aria={`${ctx.prefix} wax color`} value={block.color} inherited="#8e1f2f" onChange={(v) => set("color", v)} />
-      <NullableColor label="Glyph color" aria={`${ctx.prefix} glyph color`} value={block.glyphColor} inherited="#e8c9c9" onChange={(v) => set("glyphColor", v)} />
+      <NullableColor label="Glyph color" aria={`${ctx.prefix} glyph color`} value={block.glyphColor} inherited="#dbb7bc" onChange={(v) => set("glyphColor", v)} />
       <TextField
         label="Accessible label (optional)"
         ariaLabel={`${ctx.prefix} accessible label`}
@@ -1102,6 +1128,7 @@ function blockSummary(block: Block): string {
 export function BlockEditor({
   section,
   sectionIndex,
+  sectionCount,
   config,
   onChange,
   openBlockId,
@@ -1109,6 +1136,9 @@ export function BlockEditor({
 }: {
   section: Section;
   sectionIndex: number;
+  /** Total sections, so block warnings can place this section in
+   *  the end fade. */
+  sectionCount: number;
   config: Config;
   onChange: (blocks: Block[]) => void;
   /** Which block is open; lifted so it can be restored on return. */
@@ -1180,7 +1210,7 @@ export function BlockEditor({
               accentInherited: accent ?? eff.ruleColor,
               panelInherited: blockPanelBg(eff, sectionIndex),
             };
-            const warnings = singleBlockWarnings(config, section, block, accent, sectionIndex);
+            const warnings = singleBlockWarnings(config, section, block, accent, sectionIndex, sectionCount);
             // The body marker sits where the body text loads in the
             // export sequence: after the last before-body block.
             const bodyMarkerBefore =
