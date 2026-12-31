@@ -318,12 +318,15 @@ export function Toggle({
 export function TextField({
   label,
   ariaLabel,
+  id,
   value,
   placeholder,
   onChange,
 }: {
   label: string;
   ariaLabel?: string;
+  /** Anchor id so another control can scroll to and focus this field. */
+  id?: string;
   value: string;
   placeholder?: string;
   onChange: (v: string) => void;
@@ -332,6 +335,7 @@ export function TextField({
     <label className="flex flex-col gap-1 text-sm font-medium text-[var(--text)]">
       <span>{label}</span>
       <input
+        id={id}
         aria-label={ariaLabel ?? label}
         type="text"
         className={inputClass}

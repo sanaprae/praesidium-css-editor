@@ -72,19 +72,30 @@ import {
   disabledMarkupIn,
   embedCardInPng,
   extractCardFromPng,
+  hasUnsupportedHookLink,
   pngDimensions,
+  previewHookPlainText,
   sanitizeCard,
   splitDescription,
   verifyCardPng,
   type CardFields,
   type CardVerification,
 } from "./card";
+import {
+  canShareFile,
+  isAppleTouchPlatform,
+  preferredSaveMethod,
+  shareFile,
+  type SaveMethod,
+} from "./save-file";
 
 // Input limits the storage layer enforces (name: required, 120 chars).
 const FIELDS = {
   saveDesign: { name: { maxLength: 120, required: true } },
   saveSectionPreset: { name: { maxLength: 120, required: true } },
   renameSectionPreset: { name: { maxLength: 120, required: true } },
+  saveSharedTheme: { name: { maxLength: 120, required: true } },
+  renameSharedTheme: { name: { maxLength: 120, required: true } },
 };
 const DRAFT_KEY = "praesidium-css-editor-draft-v1";
 /** Fallback default-theme storage for a view the platform can't identify
@@ -186,6 +197,9 @@ interface UiState {
   savedAt: number;
 }
 
+// Every Group title in each tab must appear in its list below:
+// sanitizeUiState drops unknown open-group ids, and it runs on every
+// open change, so a missing title makes that group impossible to open.
 const STYLE_GROUPS = [
   "Presets",
   "Frame & layout",
@@ -208,6 +222,7 @@ const EXPORT_GROUPS = [
 ];
 const CONTENT_GROUPS = [
   "Title, subtitle, banner & footer",
+  "Section style uniformity",
   "Add & reset sections",
   "Section presets",
   "Export order",
@@ -1722,6 +1737,251 @@ function SectionPresetRow({
   );
 }
 
+/** A shared theme as the server returns it: a style-only look with
+ *  its maker's label. Raw maker keys never reach the page. */
+interface SharedThemeRowData {
+  id: number;
+  name: string;
+  payload: string;
+  maker_label: string;
+  last_edited_by_label: string;
+  based_on_name: string | null;
+  based_on_maker_label: string | null;
+  is_mine: boolean;
+  updated_at: string;
+}
+
+/** Config fields that carry a person's own words or load-in order.
+ *  A shared theme never includes them — the server strips them too —
+ *  so applying a theme leaves title, banner, caption, footer, and
+ *  section order exactly as they are. */
+const THEME_CONTENT_KEYS: (keyof Config)[] = [
+  "titleText",
+  "subtitleText",
+  "bannerUrl",
+  "captionText",
+  "footerText",
+  "summaryHint",
+  "bannerSlot",
+  "titleSlot",
+  "subtitleSlot",
+  "footerSlot",
+  "matterOrder",
+];
+
+/** The current look as a theme payload: every style field, no words. */
+function themePayloadOf(config: Config): string {
+  const style: Record<string, unknown> = { ...config };
+  for (const key of THEME_CONTENT_KEYS) delete style[key];
+  return JSON.stringify(style);
+}
+
+/** Read a shared theme's payload back into a sanitized style config. */
+function parseSharedTheme(payload: string): Config | null {
+  try {
+    const parsed: unknown = JSON.parse(payload);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+      return null;
+    return sanitizeConfig(parsed as Partial<Config>);
+  } catch {
+    return null;
+  }
+}
+
+/** True when the current style is exactly this theme's look. */
+function matchesTheme(config: Config, themeConfig: Config): boolean {
+  return (Object.keys(DEFAULT_CONFIG) as (keyof Config)[]).every(
+    (key) =>
+      THEME_CONTENT_KEYS.includes(key) || config[key] === themeConfig[key],
+  );
+}
+
+/**
+ * One shared theme: name, maker label, lineage, and its controls.
+ * Anyone can apply it or copy it under their own name; only its
+ * maker can update, rename, or delete it.
+ */
+function SharedThemeRow({
+  theme,
+  applied,
+  busy,
+  canSave,
+  onApply,
+  onCopy,
+  onUpdate,
+  onRename,
+  onDelete,
+}: {
+  theme: SharedThemeRowData;
+  applied: boolean;
+  busy: boolean;
+  canSave: boolean;
+  onApply: (style: Config) => void;
+  onCopy: (id: number) => void;
+  onUpdate: (theme: SharedThemeRowData) => void;
+  onRename: (id: number, name: string) => void;
+  onDelete: (id: number) => void;
+}) {
+  const [renameText, setRenameText] = useState(theme.name);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const style = parseSharedTheme(theme.payload);
+  const renameChanged = renameText.trim() !== theme.name;
+  const dots = style
+    ? [style.bgColor1, blockPanelBg(style), style.ruleColor, style.bodyColor]
+    : [];
+  return (
+    <div
+      className={`rounded-lg border-2 bg-[var(--surface)] p-3 ${
+        applied ? "border-[var(--accent)]" : "border-[var(--border-strong)]"
+      }`}
+    >
+      <div className="flex items-start justify-between gap-2">
+        <p className="min-w-0 text-[15px] font-semibold text-[var(--text)]">
+          {theme.name}{" "}
+          {applied && (
+            <span className="rounded-full bg-[var(--accent)] px-1.5 py-0.5 align-middle text-[11px] font-semibold leading-none text-[var(--on-accent)]">
+              Applied
+            </span>
+          )}
+        </p>
+        <span className="shrink-0 pt-1">
+          <ColorDots dots={dots} />
+        </span>
+      </div>
+      <p className="mt-0.5 text-[13px] leading-snug text-[var(--dim)]">
+        by {theme.maker_label}
+        {theme.is_mine ? " (you)" : ""}
+        {theme.last_edited_by_label !== theme.maker_label
+          ? ` · last edited by ${theme.last_edited_by_label}`
+          : ""}
+        {" · updated "}
+        {new Date(theme.updated_at).toLocaleDateString(undefined, {
+          month: "short",
+          day: "numeric",
+        })}
+        {theme.based_on_name
+          ? ` · based on “${theme.based_on_name}”${
+              theme.based_on_maker_label
+                ? ` by ${theme.based_on_maker_label}`
+                : ""
+            }`
+          : ""}
+      </p>
+      {!style && (
+        <p className="mt-0.5 text-[13px] leading-snug text-[var(--danger)]">
+          This theme couldn't be read, so it can't be applied.
+          {theme.is_mine
+            ? " Delete it and save the look again."
+            : " Its maker can delete and re-save it."}
+        </p>
+      )}
+      <div className="mt-2 flex flex-wrap gap-2">
+        <button
+          type="button"
+          aria-label={`Apply shared theme ${theme.name} by ${theme.maker_label}`}
+          className="rounded-md bg-[var(--accent)] px-3 py-1 text-sm font-semibold text-[var(--on-accent)] disabled:opacity-40"
+          disabled={!style || busy}
+          onClick={() => style && onApply(style)}
+        >
+          Apply theme
+        </button>
+        <button
+          type="button"
+          aria-label={
+            theme.is_mine
+              ? `Duplicate your theme ${theme.name}`
+              : `Copy ${theme.name} by ${theme.maker_label} under your own name to tweak it`
+          }
+          className="rounded-md border border-[var(--border)] px-3 py-1 text-sm text-[var(--text)] disabled:opacity-40"
+          disabled={busy || !canSave}
+          onClick={() => onCopy(theme.id)}
+        >
+          {theme.is_mine ? "Duplicate" : "Copy to tweak"}
+        </button>
+        {theme.is_mine && (
+          <button
+            type="button"
+            aria-label={`Update your theme ${theme.name} with the current look`}
+            className="rounded-md border border-[var(--border)] px-3 py-1 text-sm text-[var(--text)] disabled:opacity-40"
+            disabled={busy}
+            onClick={() => onUpdate(theme)}
+          >
+            Update with current look
+          </button>
+        )}
+        {theme.is_mine &&
+          (confirmingDelete ? (
+            <>
+              <button
+                type="button"
+                aria-label={`Confirm delete your theme ${theme.name}`}
+                className="rounded-md bg-[var(--danger)] px-3 py-1 text-sm font-medium text-[var(--on-danger)] disabled:opacity-40"
+                disabled={busy}
+                onClick={() => onDelete(theme.id)}
+              >
+                Really delete
+              </button>
+              <button
+                type="button"
+                className="rounded-md border border-[var(--border)] px-3 py-1 text-sm text-[var(--text)]"
+                onClick={() => setConfirmingDelete(false)}
+              >
+                Keep it
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              aria-label={`Delete your theme ${theme.name}`}
+              className="rounded-md border border-[var(--border)] px-3 py-1 text-sm text-[var(--danger)] disabled:opacity-40"
+              disabled={busy}
+              onClick={() => setConfirmingDelete(true)}
+            >
+              Delete
+            </button>
+          ))}
+      </div>
+      {!theme.is_mine && (
+        <p className="mt-1.5 text-[13px] leading-snug text-[var(--dim)]">
+          Only {theme.maker_label} can change or delete this one. Copy it
+          to tweak your own version — the original stays as they left it.
+        </p>
+      )}
+      {theme.is_mine && (
+        <>
+          <div className="mt-2 flex flex-wrap items-end gap-2">
+            <label className="flex min-w-[180px] flex-1 flex-col gap-1 text-[13px] font-medium text-[var(--text)]">
+              <span>Rename theme</span>
+              <input
+                {...FIELDS.renameSharedTheme.name}
+                aria-label={`Rename your theme ${theme.name}`}
+                type="text"
+                className="rounded-md border border-[var(--border-strong)] bg-[var(--input-bg)] px-2 py-1.5 text-sm text-[var(--text)]"
+                value={renameText}
+                onChange={(e) => setRenameText(e.target.value)}
+              />
+            </label>
+            <button
+              type="button"
+              aria-label={`Save new name for your theme ${theme.name}`}
+              className="rounded-md border border-[var(--border)] px-3 py-1.5 text-sm text-[var(--text)] disabled:opacity-40"
+              disabled={!renameChanged || !renameText.trim() || busy}
+              onClick={() => onRename(theme.id, renameText.trim())}
+            >
+              Rename
+            </button>
+          </div>
+          {renameChanged && !renameText.trim() && (
+            <p className="mt-1 text-[13px] text-[var(--danger)]">
+              Give the theme a name to rename it.
+            </p>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
 export function App() {
   const queryClient = useQueryClient();
   const lastViewer = useMemo(loadLastViewer, []);
@@ -1760,6 +2020,54 @@ export function App() {
   } | null>(null);
   const [cardError, setCardError] = useState("");
   const [cardBusy, setCardBusy] = useState(false);
+  // How this surface can actually save the card PNG. Blob-anchor
+  // downloads are silently swallowed by iOS app WebViews, so Apple
+  // touch devices go through the share sheet (Save to Files) when
+  // file sharing exists; see save-file.ts. Decided once per visit —
+  // the surface doesn't change under a running page.
+  const [cardSave] = useState<{ method: SaveMethod; appleTouch: boolean }>(
+    () => {
+      try {
+        const appleTouch = isAppleTouchPlatform(
+          navigator.userAgent,
+          navigator.platform,
+          navigator.maxTouchPoints,
+        );
+        const probe = new File([], "card.png", { type: "image/png" });
+        return {
+          appleTouch,
+          method: preferredSaveMethod({
+            appleTouch,
+            coarsePointer:
+              window.matchMedia?.("(pointer: coarse)").matches ?? false,
+            canShare: canShareFile(navigator, probe),
+          }),
+        };
+      } catch {
+        return { method: "download", appleTouch: false };
+      }
+    },
+  );
+  // Direct-link fallback for when a save silently goes nowhere: a
+  // real anchor the person taps themselves, plus an open-in-new-tab
+  // route to Share → Save to Files.
+  const [cardSaveHelpOpen, setCardSaveHelpOpen] = useState(false);
+  // A card PNG picked for import, held until the person confirms:
+  // importing replaces the current card fields and bio sections, so
+  // choosing the file alone never overwrites work in progress.
+  const [pendingCardImport, setPendingCardImport] = useState<File | null>(null);
+  const [builtCardUrl, setBuiltCardUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!builtCard) {
+      setBuiltCardUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(
+      new Blob([builtCard.bytes as BlobPart], { type: "image/png" }),
+    );
+    setBuiltCardUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [builtCard]);
   const [openExportGroup, setOpenExportGroup] = useState<string | null>(initialUi.exportGroup);
   const [tab, setTab] = useState<Tab>(initialUi.tab);
   const [panel, setPanel] = useState<Panel>(initialUi.panel);
@@ -1817,6 +2125,11 @@ export function App() {
   const [presetTargetIdx, setPresetTargetIdx] = useState(0);
   const [presetMode, setPresetMode] = useState<SectionPresetMode>("style-blocks");
   const [presetError, setPresetError] = useState("");
+  // Shared themes (Style → Presets): the name for saving the current
+  // look into the shared library. The themes themselves live on the
+  // server, visible to everyone this editor is shared with.
+  const [sharedThemeName, setSharedThemeName] = useState("");
+  const [sharedThemeError, setSharedThemeError] = useState("");
   // Full-library backup/restore (Saved tab).
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupError, setBackupError] = useState("");
@@ -3177,6 +3490,86 @@ export function App() {
     renameSectionPreset.isPending ||
     deleteSectionPreset.isPending;
 
+  // ---------- shared themes ----------
+  // Style-only looks in a library everyone this editor is shared
+  // with can see and apply, each labeled with its maker. This is the
+  // one shared layer: saved designs, the draft, and section presets
+  // carry a person's own words and stay private per person. Only a
+  // theme's maker can update, rename, or delete it — tweaking
+  // someone else's means copying it under your own name.
+  const sharedThemes = useQuery({
+    queryKey: ["shared-themes"],
+    queryFn: () => api.listSharedThemes({}),
+  });
+  const invalidateSharedThemes = () =>
+    queryClient.invalidateQueries({ queryKey: ["shared-themes"] });
+  const saveSharedTheme = useMutation({
+    mutationFn: (args: { id: number | null; name: string; payload: string }) =>
+      api.saveSharedTheme(args),
+    onSuccess: (_res, args) => {
+      setSharedThemeError("");
+      setNotice(
+        args.id !== null
+          ? `Updated your shared theme “${args.name}” with the current look.`
+          : `Saved “${args.name}” to this browser's theme library, labeled as yours.`,
+      );
+      invalidateSharedThemes();
+    },
+    onError: (e) =>
+      setSharedThemeError(
+        e instanceof Error ? e.message : "The theme couldn't be saved.",
+      ),
+  });
+  const copySharedTheme = useMutation({
+    mutationFn: (id: number) => api.copySharedTheme({ id }),
+    onSuccess: (_res, id) => {
+      const source = sharedThemes.data?.themes.find((t) => t.id === id);
+      setSharedThemeError("");
+      setNotice(
+        source
+          ? `Copied “${source.name}” under your name. Apply your copy, tweak the look, then “Update with current look” on your copy saves your version — ${source.maker_label}'s original is unchanged.`
+          : "Theme copied under your name.",
+      );
+      invalidateSharedThemes();
+    },
+    onError: (e) =>
+      setSharedThemeError(
+        e instanceof Error ? e.message : "The theme couldn't be copied.",
+      ),
+  });
+  const renameSharedTheme = useMutation({
+    mutationFn: (args: { id: number; name: string }) =>
+      api.renameSharedTheme(args),
+    onSuccess: (_res, args) => {
+      setSharedThemeError("");
+      setNotice(`Renamed your shared theme to “${args.name}”.`);
+      invalidateSharedThemes();
+    },
+    onError: (e) =>
+      setSharedThemeError(
+        e instanceof Error ? e.message : "The theme couldn't be renamed.",
+      ),
+  });
+  const deleteSharedTheme = useMutation({
+    mutationFn: (id: number) => api.deleteSharedTheme({ id }),
+    onSuccess: () => {
+      setSharedThemeError("");
+      setNotice(
+        "Shared theme deleted. Designs already wearing that look keep it.",
+      );
+      invalidateSharedThemes();
+    },
+    onError: (e) =>
+      setSharedThemeError(
+        e instanceof Error ? e.message : "The theme couldn't be deleted.",
+      ),
+  });
+  const sharedThemeBusy =
+    saveSharedTheme.isPending ||
+    copySharedTheme.isPending ||
+    renameSharedTheme.isPending ||
+    deleteSharedTheme.isPending;
+
   function set<K extends keyof Config>(key: K, value: Config[K]) {
     setConfig((c) => ({ ...c, [key]: value }));
   }
@@ -3979,6 +4372,54 @@ export function App() {
     );
     setNotice(`Applied the ${preset.name} preset. Undo brings the old look back.`);
   }
+  // A shared theme applies like a preset — style values only, the
+  // design's own words and section order untouched — and the maker
+  // stays credited in the notice.
+  function applySharedTheme(theme: SharedThemeRowData, style: Config) {
+    setConfig((c) => ({
+      ...style,
+      titleText: c.titleText,
+      subtitleText: c.subtitleText,
+      bannerUrl: c.bannerUrl,
+      captionText: c.captionText,
+      footerText: c.footerText,
+      summaryHint: c.summaryHint,
+      bannerSlot: c.bannerSlot,
+      titleSlot: c.titleSlot,
+      subtitleSlot: c.subtitleSlot,
+      footerSlot: c.footerSlot,
+      matterOrder: c.matterOrder,
+    }));
+    setNotice(
+      `Applied “${theme.name}” by ${theme.maker_label}. Your words and sections didn't change, and Undo brings the old look back.`,
+    );
+  }
+  function saveCurrentAsSharedTheme() {
+    const trimmed = sharedThemeName.trim();
+    if (!trimmed) {
+      setSharedThemeError("Give the theme a name first.");
+      return;
+    }
+    // Saving under the name of a theme you already made updates it;
+    // a name someone else used makes your own theme beside theirs,
+    // told apart by the maker label.
+    const existing = sharedThemes.data?.themes.find(
+      (t) => t.is_mine && t.name.toLowerCase() === trimmed.toLowerCase(),
+    );
+    saveSharedTheme.mutate({
+      id: existing?.id ?? null,
+      name: trimmed,
+      payload: themePayloadOf(config),
+    });
+    if (!existing) setSharedThemeName("");
+  }
+  function updateSharedThemeWithCurrent(theme: SharedThemeRowData) {
+    saveSharedTheme.mutate({
+      id: theme.id,
+      name: theme.name,
+      payload: themePayloadOf(config),
+    });
+  }
   function togglePresetFavorite(name: string) {
     setPresetFavorites((favorites) =>
       favorites.includes(name)
@@ -4017,19 +4458,25 @@ export function App() {
       setNotice(`Couldn't reach the clipboard. Select the text in Export and copy it manually.`);
     }
   }
-  function downloadBlob(filename: string, blob: Blob) {
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    // Some mobile WebViews ignore clicks on detached anchors, and
-    // revoking the object URL synchronously after click() can cancel
-    // the download in Safari/WebViews before it starts. Attach,
-    // click, detach, and revoke a second later.
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  function downloadBlob(filename: string, blob: Blob): boolean {
+    try {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      // Some mobile WebViews ignore clicks on detached anchors, and
+      // revoking the object URL too soon after click() can cancel
+      // the download in Safari/WebViews before it starts — a large
+      // card PNG makes that window longer, so keep the URL alive
+      // for a full minute.
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      return true;
+    } catch {
+      return false;
+    }
   }
   function download(filename: string, text: string, type: string) {
     downloadBlob(filename, new Blob([text], { type }));
@@ -4055,6 +4502,16 @@ export function App() {
         payload: preset.payload,
         updated_at: preset.updated_at,
       })),
+      // Only themes you made: other people's stay in the shared
+      // library under their names, and a restore must not republish
+      // them as yours.
+      sharedThemes: (sharedThemes.data?.themes ?? [])
+        .filter((theme) => theme.is_mine)
+        .map((theme) => ({
+          name: theme.name,
+          payload: theme.payload,
+          updated_at: theme.updated_at,
+        })),
     };
     download(
       "praesidium-css-editor-library-backup.json",
@@ -4063,7 +4520,7 @@ export function App() {
     );
     setBackupError("");
     setNotice(
-      `Library backup downloaded — ${backup.designs.length} saved design${backup.designs.length === 1 ? "" : "s"} and ${backup.sectionPresets.length} section preset${backup.sectionPresets.length === 1 ? "" : "s"}.`,
+      `Library backup downloaded — ${backup.designs.length} saved design${backup.designs.length === 1 ? "" : "s"}, ${backup.sectionPresets.length} section preset${backup.sectionPresets.length === 1 ? "" : "s"}, and ${backup.sharedThemes.length} shared theme${backup.sharedThemes.length === 1 ? "" : "s"} you made.`,
     );
   }
 
@@ -4078,17 +4535,27 @@ export function App() {
         kind?: unknown;
         designs?: unknown;
         sectionPresets?: unknown;
+        sharedThemes?: unknown;
       };
       if (
         parsed.kind !== "praesidium-css-editor-library" ||
         !Array.isArray(parsed.designs) ||
-        !Array.isArray(parsed.sectionPresets)
+        !Array.isArray(parsed.sectionPresets) ||
+        (parsed.sharedThemes !== undefined &&
+          !Array.isArray(parsed.sharedThemes))
       ) {
         throw new Error(
           "That isn't a library backup from this editor (Saved → Download backup).",
         );
       }
-      if (parsed.designs.length > 200 || parsed.sectionPresets.length > 200) {
+      const backupThemes = Array.isArray(parsed.sharedThemes)
+        ? parsed.sharedThemes
+        : [];
+      if (
+        parsed.designs.length > 200 ||
+        parsed.sectionPresets.length > 200 ||
+        backupThemes.length > 200
+      ) {
         throw new Error("That backup holds more entries than a restore allows (200 of each).");
       }
       const entries = (
@@ -4114,8 +4581,10 @@ export function App() {
         });
       const designEntries = entries(parsed.designs, 400_000);
       const presetEntries = entries(parsed.sectionPresets, 200_000);
+      const themeEntries = entries(backupThemes, 50_000);
       let restoredDesigns = 0;
       let restoredPresets = 0;
+      let restoredThemes = 0;
       const failures: string[] = [];
       for (const entry of designEntries) {
         try {
@@ -4141,9 +4610,24 @@ export function App() {
           );
         }
       }
+      for (const entry of themeEntries) {
+        try {
+          await api.saveSharedTheme({
+            id: null,
+            name: entry.name,
+            payload: entry.payload,
+          });
+          restoredThemes += 1;
+        } catch (error) {
+          failures.push(
+            `theme “${entry.name}” (${error instanceof Error ? error.message : "couldn't save"})`,
+          );
+        }
+      }
       invalidate();
       invalidatePresets();
-      const summary = `Restored ${restoredDesigns} saved design${restoredDesigns === 1 ? "" : "s"} and ${restoredPresets} section preset${restoredPresets === 1 ? "" : "s"} as new copies.`;
+      invalidateSharedThemes();
+      const summary = `Restored ${restoredDesigns} saved design${restoredDesigns === 1 ? "" : "s"}, ${restoredPresets} section preset${restoredPresets === 1 ? "" : "s"}, and ${restoredThemes} shared theme${restoredThemes === 1 ? "" : "s"} as new copies.`;
       if (failures.length) {
         setBackupError(`${summary} Couldn't restore: ${failures.join("; ")}`);
       } else {
@@ -4405,10 +4889,11 @@ export function App() {
           "Verification failed — the card was not made downloadable. See the checks below.",
         );
       } else {
+        setCardSaveHelpOpen(false);
         setNotice(
           `Card built and verified: ${safeTitle} card.png ` +
             `(${Math.max(1, Math.round(bytes.length / 1024)).toLocaleString()} KB). ` +
-            "Download it below, then import it at character creation.",
+            "Save it with the button below, then import it at character creation.",
         );
       }
     } catch (e) {
@@ -4416,29 +4901,141 @@ export function App() {
     }
   }
 
-  function downloadCard() {
-    if (!builtCard || builtCardStale || !builtCard.verification.ok) return;
-    downloadBlob(
-      builtCard.fileName,
-      new Blob([builtCard.bytes as BlobPart], { type: "image/png" }),
+  async function saveCard() {
+    if (!builtCard) {
+      setCardError("Build & verify the card first — then it can be saved.");
+      return;
+    }
+    if (builtCardStale || !builtCard.verification.ok) {
+      setCardError(
+        "This built card is out of date or failed verification, so it wasn't saved. Rebuild & verify, then save the fresh one.",
+      );
+      return;
+    }
+    setCardError("");
+    const file = new File([builtCard.bytes as BlobPart], builtCard.fileName, {
+      type: "image/png",
+    });
+    if (cardSave.method === "share" && canShareFile(navigator, file)) {
+      // No await before this call: Safari only opens the share sheet
+      // while the tap that asked for it is still "active".
+      try {
+        const outcome = await shareFile(navigator, file);
+        if (outcome === "cancelled") {
+          setNotice(
+            `Save cancelled — ${builtCard.fileName} is still built and verified. Tap Save again when you're ready.`,
+          );
+        } else {
+          setNotice(
+            `Share sheet closed. If you chose Save to Files, ${builtCard.fileName} is saved there with its card data intact.`,
+          );
+        }
+      } catch (e) {
+        setCardSaveHelpOpen(true);
+        setCardError(
+          `The share sheet couldn't save the card${e instanceof Error && e.message ? ` (${e.message})` : ""}. ` +
+            "Use the direct links below instead: open the PNG, then Share → Save to Files. " +
+            "Don't save it to Photos — that can strip the card data out of the PNG.",
+        );
+      }
+      return;
+    }
+    if (cardSave.appleTouch) {
+      // No file sharing here, and this kind of app WebView silently
+      // swallows blob downloads — a button that pretends to download
+      // would do nothing. Show the tappable links instead.
+      setCardSaveHelpOpen(true);
+      setNotice(
+        "This app can't download files directly, so use the links below: open the PNG, then Share → Save to Files. " +
+          "Don't save it to Photos — that can strip the card data out of the PNG.",
+      );
+      return;
+    }
+    if (!downloadBlob(builtCard.fileName, file)) {
+      setCardSaveHelpOpen(true);
+      setCardError(
+        "The download couldn't start in this browser. Use the direct links below instead.",
+      );
+      return;
+    }
+    setNotice(
+      `Download started for ${builtCard.fileName} — check your downloads. ` +
+        "If nothing arrives, use “Nothing downloaded?” below the button.",
     );
-    setNotice(`Downloaded ${builtCard.fileName}.`);
   }
 
-  const cardWarnings: string[] = [];
-  if (!avatar) cardWarnings.push("No avatar image yet — the card embeds into it.");
+  // The exact Build & verify gate, named in plain words beside the
+  // button. Avatar + title are the only requirements for a valid
+  // Tavern V2 PNG here — blank tags, an empty hook, and the other
+  // advisory warnings below never block building, so they are kept
+  // out of this list to avoid reading as blockers.
+  const cardBuildBlockers: {
+    message: string;
+    jumpToId?: string;
+    jumpLabel?: string;
+  }[] = [];
+  if (cardBusy)
+    cardBuildBlockers.push({
+      message:
+        "Still working on that image — the button enables when it's ready.",
+    });
+  if (!avatar)
+    cardBuildBlockers.push({
+      message:
+        "Choose an avatar image to build the card — the card data embeds into it.",
+      jumpToId: "card-avatar-input",
+      jumpLabel: "Go to avatar image",
+    });
   if (!card.title.trim())
-    cardWarnings.push("No character title yet. It cannot be edited after Janitor import, so set the exact title.");
+    cardBuildBlockers.push({
+      message:
+        "Add the exact character title to build the card — it can't be edited after Janitor import.",
+      jumpToId: "card-title-input",
+      jumpLabel: "Go to character title",
+    });
+
+  function jumpToCardField(id: string) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    el.focus({ preventScroll: true });
+  }
+
+  // Card PNG import lives in the Character card group; this is the
+  // signpost to it from "Bring content in", where people look first.
+  function jumpToCardImport() {
+    setOpenExportGroup("Character card (PNG)");
+    window.setTimeout(() => {
+      document
+        .getElementById("card-import-input")
+        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 60);
+  }
+
+  // Non-empty alternate greetings, counted the way the card export
+  // filters them (card.ts drops blanks). Janitor's PNG import ignores
+  // alternate_greetings and keeps only the first message, so the
+  // count is named beside the field and again at build time.
+  const alternateGreetingCount = card.alternateGreetings.filter((g) =>
+    g.trim(),
+  ).length;
+
+  const cardWarnings: string[] = [];
   if (!card.previewHook.trim())
     cardWarnings.push(
       "No preview hook: Janitor's list/search preview will start with whatever text comes first in the styled bio (often the title). A one-line hook reads better there.",
     );
-  if (card.previewHook.trim().length > 150)
+  // Measure the hook as the preview reads it — link labels only — so
+  // a long address behind a short label doesn't count against it.
+  const hookPlainLength = previewHookPlainText(card.previewHook).length;
+  if (hookPlainLength > 150)
     cardWarnings.push(
-      `Preview hook is ${card.previewHook.trim().length} characters — longer than the ~150-character preview, so it will be cut off there.`,
+      `Preview hook is ${hookPlainLength} characters — longer than the ~150-character preview, so it will be cut off there.`,
     );
   if (/<\/?[a-z][^>]*>/i.test(card.previewHook))
-    cardWarnings.push("The preview hook looks like it contains HTML. It's plain text and will show literally at the top of the bio.");
+    cardWarnings.push("The preview hook looks like it contains HTML. It's plain text plus [label](https://…) links, and HTML will show literally at the top of the bio.");
+  if (hasUnsupportedHookLink(card.previewHook))
+    cardWarnings.push("A [label](…) link in the preview hook won't become clickable — only [label](https://…) with an http or https address works. It will show as typed.");
   if (!card.personality.trim())
     cardWarnings.push("Personality is empty — that's the character's core instructions to the model.");
   if (/<\/?[a-z][^>]*>/i.test(card.personality))
@@ -4592,7 +5189,7 @@ export function App() {
 
   const styleControls = (
     <Accordion openId={openStyleGroup} onOpenChange={setOpenStyleGroup}>
-      <Group title="Presets" hint="complete looks — search, star favorites, tap to apply">
+      <Group title="Presets" hint="complete looks and shared themes — tap to apply">
       <div className="flex flex-col gap-3">
         <Note>
           A preset sets the whole look at once; your words, sections, and
@@ -4736,6 +5333,96 @@ export function App() {
             Reset style
           </button>
         </div>
+        <div className="mt-2 flex flex-col gap-3 border-t border-[var(--border)] pt-3">
+          <h4 className="text-[15px] font-bold text-[var(--text)]">
+            Shared themes
+          </h4>
+          <Note>
+            Looks saved here live in this browser's theme library,
+            labeled with who made them. A theme is style only —
+            frame, background, fonts, and colors. It never carries a
+            title, banner, sections, or any other words.
+          </Note>
+          {sharedThemes.data && !sharedThemes.data.canSave ? (
+            <Note>
+              This view can't save themes, but you can still apply the
+              ones here.
+            </Note>
+          ) : (
+            <div className="flex flex-wrap items-end gap-2">
+              <label className="flex min-w-[200px] flex-1 flex-col gap-1 text-sm font-medium text-[var(--text)]">
+                <span>Save the current look as a shared theme</span>
+                <input
+                  {...FIELDS.saveSharedTheme.name}
+                  aria-label="Name for the shared theme"
+                  type="text"
+                  className="rounded-md border border-[var(--border-strong)] bg-[var(--input-bg)] px-2 py-1.5 text-sm text-[var(--text)]"
+                  value={sharedThemeName}
+                  placeholder="e.g. Brass &amp; bone"
+                  onChange={(e) => setSharedThemeName(e.target.value)}
+                />
+              </label>
+              <button
+                type="button"
+                className="rounded-md bg-[var(--accent)] px-3 py-1.5 text-sm font-semibold text-[var(--on-accent)] disabled:opacity-40"
+                disabled={sharedThemeBusy || sharedThemes.isPending}
+                onClick={saveCurrentAsSharedTheme}
+              >
+                Save shared theme
+              </button>
+            </div>
+          )}
+          {sharedThemeError && (
+            <p className="text-sm text-[var(--danger)]" role="alert">
+              {sharedThemeError}
+            </p>
+          )}
+          {sharedThemes.isPending ? (
+            <p className="text-sm text-[var(--dim)]">Loading shared themes…</p>
+          ) : sharedThemes.isError ? (
+            <div className="flex flex-col items-start gap-2">
+              <p className="text-sm text-[var(--dim)]">
+                The shared themes couldn't be loaded just now.
+              </p>
+              <button
+                type="button"
+                className="rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-sm font-medium text-[var(--text)]"
+                onClick={() => sharedThemes.refetch()}
+              >
+                Try again
+              </button>
+            </div>
+          ) : sharedThemes.data.themes.length === 0 ? (
+            <p className="text-sm text-[var(--dim)]">
+              No shared themes yet.
+              {sharedThemes.data.canSave
+                ? " Tune a look you like, name it above, and it lands here with your name on it."
+                : ""}
+            </p>
+          ) : (
+            <div className="flex flex-col gap-2">
+              {sharedThemes.data.themes.map((theme) => {
+                const style = parseSharedTheme(theme.payload);
+                return (
+                  <SharedThemeRow
+                    key={theme.id}
+                    theme={theme}
+                    applied={!!style && matchesTheme(config, style)}
+                    busy={sharedThemeBusy}
+                    canSave={sharedThemes.data.canSave}
+                    onApply={(s) => applySharedTheme(theme, s)}
+                    onCopy={(id) => copySharedTheme.mutate(id)}
+                    onUpdate={updateSharedThemeWithCurrent}
+                    onRename={(id, name) =>
+                      renameSharedTheme.mutate({ id, name })
+                    }
+                    onDelete={(id) => deleteSharedTheme.mutate(id)}
+                  />
+                );
+              })}
+            </div>
+          )}
+        </div>
         <Note>
           Style here is global. Each section can override any of its heading,
           body, emphasis, drop-cap, and panel settings in the Content tab —
@@ -4809,6 +5496,114 @@ export function App() {
         <ColorField label="Background color 3" value={config.bgColor3} onChange={(v) => set("bgColor3", v)} />
         <Slider label="Gradient angle" value={config.bgAngle} min={0} max={360} unit="°" onChange={(v) => set("bgAngle", v)} />
         <Slider label="Background opacity" value={config.bgOpacity} min={10} max={100} unit="%" onChange={(v) => set("bgOpacity", v)} />
+        <p className="border-t border-[var(--border)] pt-3 text-sm font-semibold text-[var(--text)]">Fade toward the end</p>
+        <div className="flex flex-wrap gap-2">
+          {[
+            { label: "Subtle", strength: 40, start: 60 },
+            { label: "Clear", strength: 65, start: 55 },
+            { label: "Blood-dark", strength: 85, start: 40 },
+          ].map((preset) => (
+            <button
+              key={preset.label}
+              type="button"
+              aria-label={`End fade preset: ${preset.label}, dark red at ${preset.strength}% strength, beginning ${preset.start}% of the way down so the final ${100 - preset.start}% darkens`}
+              className="rounded-md border border-[var(--border)] bg-[var(--surface2)] px-3 py-1.5 text-sm text-[var(--text)]"
+              onClick={() =>
+                setConfig((c) => ({
+                  ...c,
+                  bgEndFadeColor: "#5b0b14",
+                  bgEndFadeStrength: preset.strength,
+                  bgEndFadeStart: preset.start,
+                  bgEndFadePanels: true,
+                }))
+              }
+            >
+              {preset.label}
+            </button>
+          ))}
+          <button
+            type="button"
+            aria-label="End fade off"
+            className="rounded-md border border-[var(--border)] bg-[var(--surface2)] px-3 py-1.5 text-sm text-[var(--text)]"
+            onClick={() => set("bgEndFadeStrength", 0)}
+          >
+            Off
+          </button>
+        </div>
+        <ColorField label="Fade color" value={config.bgEndFadeColor} onChange={(v) => set("bgEndFadeColor", v)} />
+        <Slider label="Fade strength" value={config.bgEndFadeStrength} min={0} max={100} unit="%" onChange={(v) => set("bgEndFadeStrength", v)} />
+        <Slider label="Fade begins" value={config.bgEndFadeStart} min={0} max={95} unit="%" onChange={(v) => set("bgEndFadeStart", v)} />
+        {/* Plain-language readout for the percentage above: it is a
+            position down the bio, not an amount of fade. The stored
+            value and rendering are unchanged — this only explains
+            what the number already meant. */}
+        <div className="rounded-md bg-[var(--surface2)] px-3 py-2">
+          <p className="text-sm font-medium leading-relaxed text-[var(--text)]">
+            {config.bgEndFadeStrength <= 0 ? (
+              <>
+                The fade is off right now (strength 0). When it&rsquo;s
+                on, it begins {Math.round(config.bgEndFadeStart)}% of
+                the way down, so the final{" "}
+                {100 - Math.round(config.bgEndFadeStart)}% darkens
+                toward the end.
+              </>
+            ) : Math.round(config.bgEndFadeStart) <= 0 ? (
+              <>
+                Starts at the very top — the whole bio darkens toward
+                the end.
+              </>
+            ) : (
+              <>
+                Starts {Math.round(config.bgEndFadeStart)}% of the way
+                down — the final {100 - Math.round(config.bgEndFadeStart)}
+                % darkens toward the end.
+              </>
+            )}
+          </p>
+          <div
+            aria-hidden="true"
+            className={`mt-2 ${config.bgEndFadeStrength <= 0 ? "opacity-50" : ""}`}
+          >
+            <div
+              className="relative h-2.5 overflow-hidden rounded-full border border-[var(--border-strong)]"
+              style={{
+                background: `linear-gradient(90deg, transparent ${Math.round(config.bgEndFadeStart)}%, ${
+                  /^#[0-9a-f]{6}$/i.test(config.bgEndFadeColor)
+                    ? config.bgEndFadeColor
+                    : "var(--accent)"
+                } 100%), var(--surface)`,
+              }}
+            >
+              <span
+                className="absolute inset-y-0 w-0.5 bg-[var(--text)]"
+                style={{
+                  left: `calc(${Math.round(config.bgEndFadeStart)}% - 1px)`,
+                }}
+              />
+            </div>
+            <div className="mt-1 flex justify-between text-xs font-medium text-[var(--dim)]">
+              <span>Top of bio</span>
+              <span>Bottom</span>
+            </div>
+          </div>
+          <p className="mt-1.5 text-[13px] leading-relaxed text-[var(--dim)]">
+            Lower begins higher up and covers more of the bio; higher
+            leaves only the very end to fade.
+          </p>
+        </div>
+        <Toggle label="Carry the fade through panels & blocks" value={config.bgEndFadePanels} onChange={(v) => set("bgEndFadePanels", v)} />
+        <Note>
+          The whole description deepens into the fade color toward
+          the bottom — background, section panels, blocks, headings,
+          rules, and dividers all follow the same ramp, so the last
+          sections sit in the deep end instead of only the gaps
+          between panels changing. The color is used at a vivid
+          saturation, so a very dark pick still reads as its hue
+          rather than muddying the panels. Turn the carry-through
+          off to fade only the background behind the panels —
+          blocks keep their set colors while the background (texture
+          included) deepens around them. Strength 0 is off.
+        </Note>
         <SelectField
           label="Texture"
           value={config.texture}
@@ -6330,6 +7125,7 @@ export function App() {
               <BlockEditor
                 section={section}
                 sectionIndex={idx}
+                sectionCount={sections.length}
                 config={config}
                 onChange={(blocks) => updateSectionBlocks(idx, blocks)}
                 openBlockId={nestedUi[String(idx)]?.openBlockId ?? null}
@@ -6409,6 +7205,7 @@ export function App() {
           <label className="flex flex-col gap-1 text-sm font-medium text-[var(--text)]">
             <span>Avatar image (PNG, JPG, or WebP)</span>
             <input
+              id="card-avatar-input"
               aria-label="Avatar image"
               type="file"
               accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
@@ -6463,9 +7260,10 @@ export function App() {
 
         <div className="flex flex-col gap-1 border-t border-[var(--border)] pt-3">
           <label className="flex flex-col gap-1 text-sm font-medium text-[var(--text)]">
-            <span>Edit an existing card PNG</span>
+            <span>Import character card PNG</span>
             <input
-              aria-label="Existing character card PNG"
+              id="card-import-input"
+              aria-label="Import character card PNG"
               type="file"
               accept="image/png,.png"
               className="text-sm text-[var(--text)]"
@@ -6473,21 +7271,64 @@ export function App() {
               onChange={(e) => {
                 const file = e.target.files?.[0];
                 e.target.value = "";
-                if (file) void handleCardFile(file);
+                if (file) {
+                  setCardError("");
+                  setPendingCardImport(file);
+                }
               }}
             />
           </label>
           <Note>
-            Opens a Tavern card PNG made here or elsewhere: its fields load
-            into this form, its description comes back into the editor
-            (blocks recover where possible), and re-building embeds into the
-            same image without dropping untouched fields.
+            Yes — just add the PNG here. This is different from Avatar
+            image above, which only sets the picture. Importing a Tavern
+            card PNG made here or elsewhere restores its card fields
+            (title, personality, scenario, first message, alternate
+            greetings, tags, and the rest) into this form and brings its
+            styled bio back into the editor, blocks recovering where
+            possible; re-building embeds into the same image without
+            dropping untouched fields. It replaces your current card
+            fields and bio sections, so you&rsquo;ll be asked to confirm
+            first — and Undo can still bring the previous design back
+            (the avatar image stays).
           </Note>
+          {pendingCardImport && (
+            <div className="rounded-lg border border-[var(--brass)] bg-[var(--surface2)] p-3">
+              <p className="text-sm text-[var(--text)]">
+                Import{" "}
+                <strong className="break-all">{pendingCardImport.name}</strong>?
+                Its card fields and bio will replace the ones currently in
+                the editor. Undo restores the previous design and card
+                fields (the avatar image stays).
+              </p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  className="rounded-md bg-[var(--accent)] px-3 py-1.5 text-sm font-semibold text-[var(--on-accent)] disabled:opacity-40"
+                  disabled={cardBusy}
+                  onClick={() => {
+                    const file = pendingCardImport;
+                    setPendingCardImport(null);
+                    void handleCardFile(file);
+                  }}
+                >
+                  Import and replace
+                </button>
+                <button
+                  type="button"
+                  className="rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-3 py-1.5 text-sm font-semibold text-[var(--text)]"
+                  onClick={() => setPendingCardImport(null)}
+                >
+                  Cancel import
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="flex flex-col gap-3 border-t border-[var(--border)] pt-3">
           <TextField
             label="Character title (exact)"
+            id="card-title-input"
             value={card.title}
             placeholder="The name as it will appear on Janitor"
             onChange={(v) => setCardField("title", v)}
@@ -6497,11 +7338,11 @@ export function App() {
             and punctuation now.
           </Note>
           <CardTextArea
-            label="Preview hook (plain text, optional)"
+            label="Preview hook (optional)"
             value={card.previewHook}
             rows={2}
             placeholder="One line that sells the bot in list/search results"
-            hint="Prepended before the styled bio. Janitor's list/search preview shows roughly the first 150 plain-text characters, so this line is what people see there. It also shows as a plain line at the top of the bio."
+            hint="Prepended before the styled bio. Janitor's list/search preview shows roughly the first 150 plain-text characters, so this line is what people see there. It also shows at the top of the bio. For a clickable link, write [label](https://…) — the preview shows just the label."
             onChange={(v) => setCardField("previewHook", v)}
           />
           <div className="rounded-lg border border-[var(--border)] bg-[var(--surface2)] p-3">
@@ -6540,6 +7381,15 @@ export function App() {
             <p className="text-sm font-medium text-[var(--text)]">
               Alternate greetings
             </p>
+            <Note>
+              These are stored in the card PNG, and other apps may read
+              them — but Janitor&rsquo;s import keeps only the first
+              message and drops alternate greetings. Paste each one into
+              Janitor yourself before the first save there.
+              {alternateGreetingCount > 0
+                ? ` You have ${alternateGreetingCount} alternate greeting${alternateGreetingCount === 1 ? "" : "s"} to paste in.`
+                : ""}
+            </Note>
             {card.alternateGreetings.map((greeting, i) => (
               <div key={i} className="flex flex-col gap-1">
                 <GreetingField
@@ -6670,11 +7520,62 @@ export function App() {
               {cardError}
             </p>
           )}
+          {cardBuildBlockers.length > 0 ? (
+            <div
+              id="card-build-blockers"
+              className="rounded-lg border border-[var(--brass)] bg-[var(--surface2)] p-3"
+            >
+              <p className="text-sm font-semibold text-[var(--text)]">
+                To build the card, still needed:
+              </p>
+              <ul className="mt-1 flex flex-col gap-1.5">
+                {cardBuildBlockers.map((blocker) => (
+                  <li
+                    key={blocker.message}
+                    className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-[var(--text)]"
+                  >
+                    <span>{blocker.message}</span>
+                    {blocker.jumpToId && blocker.jumpLabel ? (
+                      <button
+                        type="button"
+                        className="rounded-md border border-[var(--border-strong)] bg-[var(--surface)] px-2 py-0.5 text-xs font-semibold text-[var(--text)]"
+                        onClick={() => jumpToCardField(blocker.jumpToId!)}
+                      >
+                        {blocker.jumpLabel} ↑
+                      </button>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : (
+            <p className="text-sm text-[var(--dim)]">
+              Ready to build: avatar and title are set, the only two
+              requirements. Blank tags don&rsquo;t block building — tags
+              can be filled in on Janitor at import.
+            </p>
+          )}
+          {alternateGreetingCount > 0 && (
+            <Note>
+              Janitor reminder: your {alternateGreetingCount} alternate
+              greeting{alternateGreetingCount === 1 ? " is" : "s are"} in
+              the PNG, but Janitor drops{" "}
+              {alternateGreetingCount === 1 ? "it" : "them"} on import and
+              keeps only the first message — paste{" "}
+              {alternateGreetingCount === 1 ? "it" : "each one"} into
+              Janitor before the first save there.
+            </Note>
+          )}
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
+              aria-describedby={
+                cardBuildBlockers.length > 0
+                  ? "card-build-blockers"
+                  : undefined
+              }
               className="rounded-md bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-[var(--on-accent)] disabled:opacity-40"
-              disabled={cardBusy || !avatar || !card.title.trim()}
+              disabled={cardBuildBlockers.length > 0}
               onClick={buildCard}
             >
               {builtCard ? "Rebuild & verify card" : "Build & verify card"}
@@ -6684,17 +7585,76 @@ export function App() {
                 type="button"
                 className="rounded-md border border-[var(--border-strong)] bg-[var(--surface2)] px-4 py-2 text-sm font-semibold text-[var(--text)] disabled:opacity-40"
                 disabled={builtCardStale || !builtCard.verification.ok}
-                onClick={downloadCard}
+                onClick={() => void saveCard()}
               >
-                Download {builtCard.fileName}
+                {cardSave.method === "share" || cardSave.appleTouch
+                  ? `Save ${builtCard.fileName}…`
+                  : `Download ${builtCard.fileName}`}
               </button>
             )}
           </div>
+          {builtCard && !builtCardStale && builtCard.verification.ok && (
+            <>
+              {cardSave.method === "share" ? (
+                <p className="text-sm text-[var(--dim)]">
+                  On this device, Save opens the share sheet — choose{" "}
+                  <strong>Save to Files</strong>. Don&rsquo;t use Save Image
+                  or Photos: that can re-encode the picture and strip the
+                  card data out of the PNG.
+                </p>
+              ) : cardSave.appleTouch ? (
+                <p className="text-sm text-[var(--dim)]">
+                  This app can&rsquo;t download files directly, so Save
+                  shows links you can open and save to Files instead.
+                </p>
+              ) : null}
+              <div>
+                <button
+                  type="button"
+                  aria-expanded={cardSaveHelpOpen}
+                  className="text-sm font-medium text-[var(--text)] underline underline-offset-2"
+                  onClick={() => setCardSaveHelpOpen((open) => !open)}
+                >
+                  Nothing downloaded? Another way to save it
+                </button>
+                {cardSaveHelpOpen && builtCardUrl && (
+                  <div className="mt-2 flex flex-col gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface2)] p-3">
+                    <p className="text-sm text-[var(--text)]">
+                      These links point at the exact verified PNG (
+                      {builtCard.fileName}):
+                    </p>
+                    <a
+                      href={builtCardUrl}
+                      download={builtCard.fileName}
+                      className="text-sm font-semibold text-[var(--text)] underline underline-offset-2"
+                    >
+                      Download {builtCard.fileName} (direct link)
+                    </a>
+                    <a
+                      href={builtCardUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-sm font-semibold text-[var(--text)] underline underline-offset-2"
+                    >
+                      Open the PNG in a new tab
+                    </a>
+                    <p className="text-sm text-[var(--text)]">
+                      From the opened PNG, use Share →{" "}
+                      <strong>Save to Files</strong>. Don&rsquo;t save it to
+                      Photos or use Save Image — that can re-encode the
+                      picture and strip the card data out, leaving a plain
+                      image Janitor can&rsquo;t import as a card.
+                    </p>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
           {builtCard && (
             <div className="rounded-lg border border-[var(--border)] bg-[var(--surface2)] p-3">
               <p className="text-sm font-semibold text-[var(--text)]">
                 {builtCardStale
-                  ? "Card is out of date — something changed since it was built. Rebuild before downloading."
+                  ? "Card is out of date — something changed since it was built. Rebuild before saving."
                   : builtCard.verification.ok
                     ? `Verified by decoding ${builtCard.fileName} back out of the PNG (${Math.max(1, Math.round(builtCard.bytes.length / 1024)).toLocaleString()} KB):`
                     : "Verification failed:"}
@@ -6724,8 +7684,10 @@ export function App() {
               expected — it renders properly once saved.
             </li>
             <li>
-              Before the first save, fill in anything the card doesn't carry:
-              intros, tags, and the in-chat name.
+              Before the first save, paste in each alternate greeting
+              yourself — Janitor imports only the first message from the
+              PNG and drops the alternates, even though they&rsquo;re
+              stored in the card — and fill in tags and the in-chat name.
             </li>
             <li>
               After that, never open and save from Janitor's bio editor —
@@ -6741,13 +7703,27 @@ export function App() {
 
   const exportControls = (
     <Accordion openId={openExportGroup} onOpenChange={setOpenExportGroup}>
-      <Group title="Bring content in" hint="plaintext, inline HTML, or a design bundle">
+      <Group title="Bring content in" hint="plaintext, inline HTML, a design bundle, or a card PNG">
       <div className="flex flex-col gap-2">
         <Note>
           Paste from chat or anywhere: plaintext (headings detected), existing inline
           HTML (content plus main style variables recovered), or a design bundle from
           this editor. Then edit here and take it back out below.
         </Note>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            className="rounded-md border border-[var(--border-strong)] bg-[var(--surface2)] px-3 py-2 text-sm font-semibold text-[var(--text)]"
+            onClick={jumpToCardImport}
+          >
+            Import character card PNG ↓
+          </button>
+          <Note>
+            Have a card PNG? That control, in Character card (PNG) below,
+            restores its card fields and styled bio — adding the PNG as
+            the avatar alone doesn&rsquo;t.
+          </Note>
+        </div>
         <textarea
           aria-label="Paste content to import"
           className="min-h-28 rounded-md border border-[var(--border-strong)] bg-[var(--input-bg)] px-2 py-1.5 text-sm text-[var(--text)]"
@@ -6945,11 +7921,11 @@ export function App() {
         </p>
         <p>
           <strong>Preset terms:</strong> presets are free to use on your own
-          bios and character cards, including paid commissions made with this
-          editor. Credit Sana Praesidium / Praesidium CSS Editor where the
-          design appears. Please don&apos;t resell the presets themselves or
-          claim them as your own work. The editor&apos;s code is MIT-licensed
-          (see the repository LICENSE).
+          bios and character cards. Credit Sana Praesidium / Praesidium CSS
+          Editor where the design appears. Please don&apos;t resell the
+          presets themselves, use them for paid commissions, or claim them
+          as your own work. The editor&apos;s code is MIT-licensed (see the
+          repository LICENSE).
         </p>
         <p>
           <strong>Support:</strong> if the editor&apos;s useful to you, tips
@@ -7522,6 +8498,8 @@ export function App() {
                 <span className="mt-0.5 block text-[13px] leading-snug text-[var(--dim)]">
                   Choose presets — search them, filter by category, star
                   favorites — plus fonts and colors for the whole bio.
+                  “Shared themes” sits at the bottom of Presets: looks
+                  everyone here can apply, labeled with who made them.
                   Groups run outside-in: frame, background, banner, then
                   title down to footer.
                 </span>

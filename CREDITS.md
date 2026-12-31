@@ -24,10 +24,10 @@ into the editor or its presets; techniques are reimplemented.
 
 ## Preset terms
 
-Presets are free to use on your own bios and character cards,
-including paid commissions made with this editor. Credit **Sana
-Praesidium / Praesidium CSS Editor** where the design appears. Please
-don't resell the presets themselves or claim them as your own work.
+Presets are free to use on your own bios and character cards. Credit
+**Sana Praesidium / Praesidium CSS Editor** where the design appears.
+Please don't resell the presets themselves, use them for paid
+commissions, or claim them as your own work.
 
 The editor's source code is MIT-licensed — see [LICENSE](LICENSE).
 The preset terms above apply to the bundled presets as designs.

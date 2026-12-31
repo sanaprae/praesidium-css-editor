@@ -19,7 +19,11 @@ function bytesToBase64(bytes: Uint8Array): string {
 export interface CardFields {
   /** Exact character title/name. Janitor cannot edit this after import. */
   title: string;
-  /** Plain-text line prepended to the description for list previews. */
+  /**
+   * Line prepended to the description for list previews. Plain text,
+   * plus optional Markdown links — [label](https://…) — which export
+   * as clickable anchors while previews show just the label.
+   */
   previewHook: string;
   personality: string;
   scenario: string;
@@ -142,13 +146,195 @@ function escapeHtmlText(text: string): string {
     .replace(/>/g, "&gt;");
 }
 
+function escapeHtmlAttr(text: string): string {
+  return escapeHtmlText(text).replace(/"/g, "&quot;");
+}
+
+function unescapeHtmlText(text: string): string {
+  return text
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
 /**
- * The card description: optional plain-text preview hook, then the editor's
- * styled inline HTML exactly as exported.
+ * Preview-hook links use the same Markdown-lite syntax as bio body text:
+ * [label](https://…). Only http/https addresses become links; anything
+ * else stays literal text. The exported description carries a real
+ * anchor, so the bio shows a clickable label while Janitor's plain-text
+ * list preview (tags stripped) shows the label alone — never the URL
+ * or the Markdown syntax.
+ */
+interface HookLink {
+  label: string;
+  url: string;
+  start: number;
+  end: number;
+}
+
+function isSafeHookUrl(url: string): boolean {
+  if (!/^https?:\/\//i.test(url)) return false;
+  // Nothing that could break out of the href attribute or smuggle a
+  // second scheme past the check above.
+  if (/[\s<>"'`\\\u0000-\u001f\u007f]/.test(url)) return false;
+  try {
+    const parsed = new URL(url);
+    return (
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      parsed.hostname !== ""
+    );
+  } catch {
+    return false;
+  }
+}
+
+function parseHookLinks(hook: string): HookLink[] {
+  const links: HookLink[] = [];
+  let i = 0;
+  while (i < hook.length) {
+    // A "!" before the bracket is image syntax, which the hook does
+    // not support; leave it literal rather than half-converting it.
+    if (hook.charAt(i) !== "[" || hook.charAt(i - 1) === "!") {
+      i++;
+      continue;
+    }
+    const close = hook.indexOf("]", i + 1);
+    if (close === -1) break;
+    const label = hook.slice(i + 1, close);
+    if (!label.trim() || /[[\r\n]/.test(label) || hook.charAt(close + 1) !== "(") {
+      i++;
+      continue;
+    }
+    // Scan the destination with balanced parentheses so an address
+    // like https://en.wikipedia.org/wiki/Foo_(bar) stays whole.
+    let depth = 0;
+    let end = -1;
+    for (let j = close + 2; j < hook.length; j++) {
+      const ch = hook.charAt(j);
+      if (ch === "(") depth++;
+      else if (ch === ")") {
+        if (depth === 0) {
+          end = j;
+          break;
+        }
+        depth--;
+      } else if (/[\s<>"'`\\]/.test(ch) || ch < " " || ch === "\u007f") {
+        break;
+      }
+    }
+    if (end === -1) {
+      i++;
+      continue;
+    }
+    const url = hook.slice(close + 2, end);
+    if (!isSafeHookUrl(url)) {
+      i++;
+      continue;
+    }
+    links.push({ label, url, start: i, end: end + 1 });
+    i = end + 1;
+  }
+  return links;
+}
+
+/**
+ * The hook as exported HTML: links become anchors, every other
+ * character is escaped exactly as a link-free hook always was, and
+ * line breaks stay as typed. A hook with no valid link renders
+ * byte-identically to the plain escaped text.
+ */
+function renderPreviewHook(hook: string): string {
+  const links = parseHookLinks(hook);
+  if (links.length === 0) return escapeHtmlText(hook);
+  let out = "";
+  let pos = 0;
+  for (const link of links) {
+    out += escapeHtmlText(hook.slice(pos, link.start));
+    out += `<a href="${escapeHtmlAttr(link.url)}">${escapeHtmlText(link.label)}</a>`;
+    pos = link.end;
+  }
+  out += escapeHtmlText(hook.slice(pos));
+  return out;
+}
+
+/**
+ * The hook as Janitor's plain-text preview reads it: link labels only,
+ * no URLs or Markdown syntax. Used for the preview-length warning, so
+ * a long address behind a short label doesn't count against the hook.
+ */
+export function previewHookPlainText(previewHook: string): string {
+  const hook = previewHook.trim();
+  const links = parseHookLinks(hook);
+  if (links.length === 0) return hook;
+  let out = "";
+  let pos = 0;
+  for (const link of links) {
+    out += hook.slice(pos, link.start) + link.label;
+    pos = link.end;
+  }
+  out += hook.slice(pos);
+  return out;
+}
+
+/**
+ * True when the hook holds [label](…) syntax that won't become a
+ * clickable link (a non-http/https address, or image syntax), so the
+ * editor can warn instead of letting it show as typed without a word.
+ */
+export function hasUnsupportedHookLink(previewHook: string): boolean {
+  const hook = previewHook.trim();
+  const supported = new Set(parseHookLinks(hook).map((link) => link.start));
+  for (const match of hook.matchAll(/\[[^\]\n]+\]\([^)\s]+\)/g)) {
+    if (!supported.has(match.index)) return true;
+  }
+  return false;
+}
+
+/**
+ * The card description: optional preview hook (plain text plus any
+ * [label](https://…) links), then the editor's styled inline HTML
+ * exactly as exported.
  */
 export function buildDescription(previewHook: string, html: string): string {
   const hook = previewHook.trim();
-  return hook ? `${escapeHtmlText(hook)}\n\n${html}` : html;
+  return hook ? `${renderPreviewHook(hook)}\n\n${html}` : html;
+}
+
+/**
+ * Recover a preview hook from the lead before the styled bio, turning
+ * exported anchors back into [label](url) so re-importing a card this
+ * editor made restores the hook as typed. Returns null when the lead
+ * holds markup that isn't a safe hook link, so the caller can fall
+ * back to the plain first-tag split.
+ */
+function hookFromLead(
+  lead: string,
+): { hook: string; links: number } | null {
+  const anchorRe =
+    /<a\b[^>]*?\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>([\s\S]*?)<\/a\s*>/gi;
+  let hook = "";
+  let pos = 0;
+  let links = 0;
+  for (const match of lead.matchAll(anchorRe)) {
+    const textBefore = lead.slice(pos, match.index);
+    if (/[<>]/.test(textBefore)) return null;
+    const rawLabel = match[3] ?? "";
+    if (rawLabel.includes("<")) return null;
+    const href = unescapeHtmlText(match[1] ?? match[2] ?? "");
+    const label = unescapeHtmlText(rawLabel);
+    if (!isSafeHookUrl(href) || !label.trim() || /[[\]\r\n]/.test(label)) {
+      return null;
+    }
+    hook += unescapeHtmlText(textBefore) + `[${label}](${href})`;
+    pos = match.index + match[0].length;
+    links++;
+  }
+  const rest = lead.slice(pos);
+  if (/[<>]/.test(rest)) return null;
+  hook += unescapeHtmlText(rest);
+  return { hook, links };
 }
 
 /** Split a card description back into preview hook + HTML for re-import. */
@@ -156,15 +342,44 @@ export function splitDescription(description: string): {
   previewHook: string;
   html: string;
 } {
+  // The styled bio starts at the first tag that isn't a hook link
+  // anchor; everything before it is the hook, anchors included.
+  const tagRe = /<\/?([a-z][a-z0-9]*)\b[^>]*>/gi;
+  let bioStart = -1;
+  for (const match of description.matchAll(tagRe)) {
+    if ((match[1] ?? "").toLowerCase() !== "a") {
+      bioStart = match.index;
+      break;
+    }
+  }
+  if (bioStart > 0) {
+    const lead = description.slice(0, bioStart).trim();
+    if (lead) {
+      const recovered = hookFromLead(lead);
+      if (recovered) {
+        return { previewHook: recovered.hook, html: description.slice(bioStart) };
+      }
+    }
+  } else if (bioStart === -1) {
+    // No styled bio at all: a hook with links (exported against an
+    // empty bio) still comes back as a hook. Plain text with no
+    // links stays a description, exactly as before.
+    const lead = description.trim();
+    if (lead) {
+      const recovered = hookFromLead(lead);
+      if (recovered && recovered.links > 0) {
+        return { previewHook: recovered.hook, html: "" };
+      }
+    }
+  }
   const firstTag = description.indexOf("<");
   if (firstTag > 0) {
     const lead = description.slice(0, firstTag).trim();
     if (lead) {
-      const hook = lead
-        .replace(/&lt;/g, "<")
-        .replace(/&gt;/g, ">")
-        .replace(/&amp;/g, "&");
-      return { previewHook: hook, html: description.slice(firstTag) };
+      return {
+        previewHook: unescapeHtmlText(lead),
+        html: description.slice(firstTag),
+      };
     }
   }
   return { previewHook: "", html: description };
